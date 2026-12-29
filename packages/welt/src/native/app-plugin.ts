@@ -64,6 +64,7 @@ export function phoneAppPlugin(root: string, node = false, release = false): Plu
           );
         settings.server = url.href.replace(/\/$/, "");
       }
+      const versions = new Map<string, number>();
       const builtins: string[] = [];
       const hasStatic = release && web.routes.some((r) => r.mode === "static");
       if (hasStatic) {
@@ -80,7 +81,19 @@ export function phoneAppPlugin(root: string, node = false, release = false): Plu
           if (route.kind !== "layout" && (route.mode === "client" || !["page", "sheet"].includes(route.kind)))
             continue;
           const file = resolve(base, route.file);
-          const exports = parseSync(file, readFileSync(file, "utf8")).module.staticExports;
+          const parsed = parseSync(file, readFileSync(file, "utf8"));
+          const exports = parsed.module.staticExports;
+          for (const node of parsed.program.body) {
+            if (node.type !== "ExportNamedDeclaration" || node.declaration?.type !== "VariableDeclaration")
+              continue;
+            for (const item of node.declaration.declarations) {
+              if (item.id.type !== "Identifier" || item.id.name !== "phoneData") continue;
+              const n = item.init?.type === "Literal" ? item.init.value : undefined;
+              if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1)
+                this.error(route.file + " needs a positive whole number for phoneData.");
+              versions.set(route.id, n);
+            }
+          }
           if (exports.some((e) => e.entries.some((v) => !v.isType && v.exportName.name === "loader")))
             loadersById.push(route.id);
         }
@@ -105,11 +118,16 @@ export function phoneAppPlugin(root: string, node = false, release = false): Plu
         files.add(resolve(base, node.file));
         return JSON.stringify(node.id) + ": () => import(" + JSON.stringify("/" + node.file) + ")";
       });
+      const pageVersions: Record<string, number> = {};
+      for (const route of web.routes) {
+        const version = Math.max(...[route.id, ...route.layouts].map((id) => versions.get(id) ?? 1));
+        if (version > 1) pageVersions[route.id] = version;
+      }
       const dataImport =
         "import(" + JSON.stringify(fileURLToPath(new URL("./phone-data.js", import.meta.url))) + ")";
       const dataModule =
         settings.server || builtins.length || (hasStatic && loadersById.length)
-          ? `()=>data??=${dataImport}.then(m=>m.appData(${Date.now()},{${builtins.join(",")}}))`
+          ? `()=>data??=${dataImport}.then(m=>m.appData(${Date.now()},{${builtins.join(",")}},${JSON.stringify(pageVersions)},phone.appStoreId))`
           : "undefined";
       return `export const tree = ${JSON.stringify(tree)};
         export const phone = ${JSON.stringify(settings)};

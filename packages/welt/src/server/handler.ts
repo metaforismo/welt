@@ -141,6 +141,7 @@ export type ApiHandler<TBody = unknown> = (
 ) => Promise<Response> | Response;
 
 export interface ServerRouteModule extends RouteModule {
+  readonly phoneData?: number;
   readonly middleware?: MiddlewareFunction;
   readonly bodySchema?: unknown;
   readonly GET?: ApiHandler;
@@ -524,6 +525,7 @@ export function createRequestHandler(
     });
   }
 
+  const phoneVersions = new WeakMap<Request, number>();
   return async function handleRequest(request: Request, env?: unknown): Promise<Response> {
     if (!request.headers.has("x-welt-app")) return respond(request, env);
     const anonymous = !request.headers.has("cookie") && !request.headers.has("authorization");
@@ -532,6 +534,7 @@ export function createRequestHandler(
     const headers = new Headers(response.headers);
     const shared = anonymous && !headers.has("set-cookie");
     headers.set("x-welt-shared", shared ? "1" : "0");
+    headers.set("x-welt-phone-data", String(phoneVersions.get(request) ?? 1));
     if (!shared) headers.set("cache-control", "private, no-store");
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   };
@@ -687,6 +690,10 @@ export function createRequestHandler(
       if (mod) modules[id] = mod;
     }
 
+    if (request.headers.has("x-welt-app") && isDataRequest) {
+      const versions = [...match.layouts, match.route].map((r) => modules[r.id]?.phoneData ?? 1);
+      phoneVersions.set(request, Math.max(1, ...versions.filter(Number.isSafeInteger)));
+    }
     const pageMod = modules[match.route.id];
     if (!pageMod) {
       return renderNotFoundDocument(request, url, match, options, buildId, dev);

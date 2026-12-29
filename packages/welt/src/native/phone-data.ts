@@ -19,7 +19,22 @@ export async function plainValues(values: Values): Promise<Values> {
   return (await unwrap(values)) as Values;
 }
 
-function screenStatus() {
+function screenStatus(appStoreId?: string, onExternal?: (to: string) => void) {
+  const outdated = new Set<string>();
+  function Update() {
+    return createElement(
+      "section",
+      null,
+      createElement("p", null, "Update the app to open this page."),
+      appStoreId
+        ? createElement(
+            "button",
+            { onClick: () => onExternal?.("https://apps.apple.com/app/id" + appStoreId) },
+            "Update",
+          )
+        : null,
+    );
+  }
   const listeners = new Set<() => void>();
   const entries = new Map<string, { offline: true; savedAt: number }>();
   const custom = new Map<string, number>();
@@ -64,9 +79,12 @@ function screenStatus() {
   }
   return {
     Notice,
+    outdated,
+    Update,
     subscribe,
     get: (id: string) => entries.get(id),
     delete(id: string) {
+      outdated.delete(id);
       if (entries.delete(id)) emit();
     },
     offline(id: string, savedAt: number) {
@@ -89,6 +107,8 @@ function screenStatus() {
 type Page = () => Promise<{ phoneCache?: boolean }>;
 type Options = {
   build?: number;
+  versions?: Record<string, number>;
+  appStoreId?: string;
   store?: ReturnType<typeof createPhoneStore>;
   staticAnswers?: Record<string, () => Promise<Values>>;
   server: string;
@@ -97,13 +117,23 @@ type Options = {
   onExternal?: (to: string) => void;
 };
 
-export function appData(build: number, staticAnswers: Options["staticAnswers"]) {
+export function appData(
+  build: number,
+  staticAnswers: Options["staticAnswers"],
+  versions: Record<string, number>,
+  appStoreId?: string,
+) {
   const store = createPhoneStore({ files, now: Date.now, build });
-  return { createPhoneData: (options: Options) => createPhoneData({ ...options, staticAnswers, store, build }) };
+  return {
+    createPhoneData: (options: Options) =>
+      createPhoneData({ ...options, staticAnswers, store, build, versions, appStoreId }),
+  };
 }
 
 export function createPhoneData({
   build = Date.now(),
+  versions,
+  appStoreId,
   store,
   staticAnswers,
   server,
@@ -111,7 +141,8 @@ export function createPhoneData({
   fetch = globalThis.fetch,
   onExternal,
 }: Options) {
-  const status = screenStatus();
+  const status = screenStatus(appStoreId, onExternal);
+  const incompatible = new Set<string>();
   const headers = { "x-welt-app": buildId || "welt" };
   async function send(address: string, init: RequestInit) {
     try {
@@ -120,14 +151,31 @@ export function createPhoneData({
       throw Error("The server could not be reached.");
     }
   }
-  async function request(address: string, signal?: AbortSignal, page?: Page): Promise<Values> {
+  async function request(
+    address: string,
+    key: string,
+    version: number,
+    signal?: AbortSignal,
+    page?: Page,
+  ): Promise<Values> {
     const response = await send(address + (address.includes("?") ? "&" : "?") + "_welt_data=1", {
       method: "GET",
       signal,
       headers: { ...headers, "x-welt-data": "1", accept: "application/x-ndjson, application/json" },
     });
+    if (Number(response.headers.get("x-welt-phone-data")) > version) {
+      incompatible.add(address);
+      status.delete(key);
+      void store?.forget(address);
+      if (!signal?.aborted) status.outdated.add(key);
+      return {};
+    }
     if (store && response.headers.get("x-welt-shared") === "0") void store.forget(address);
     const values = await parse(response, address);
+    if (!signal?.aborted) {
+      incompatible.delete(address);
+      status.delete(key);
+    }
     if (store && response.headers.get("x-welt-shared") === "1") {
       void Promise.all([plainValues(values), page?.()])
         .then(([plain, route]) => {
@@ -217,11 +265,18 @@ export function createPhoneData({
     page?: Page,
     fresh = false,
     key = address,
+    routeId = "",
   ) {
     async function fetchPage() {
-      const values = await request(address, signal, page);
-      if (!signal?.aborted) status.delete(key);
-      return values;
+      return request(address, key, versions?.[routeId] ?? 1, signal, page);
+    }
+    if (incompatible.has(address)) {
+      try {
+        return await fetchPage();
+      } catch {
+        status.outdated.add(key);
+        return {};
+      }
     }
     if (fresh && server) return fetchPage();
     const saved = await store?.get(address);
@@ -232,7 +287,7 @@ export function createPhoneData({
         void fetchPage()
           .then(plainValues)
           .then((next) => {
-            if (JSON.stringify(next) !== JSON.stringify(initial)) update?.(next);
+            if (status.outdated.has(key) || JSON.stringify(next) !== JSON.stringify(initial)) update?.(next);
           })
           .catch(() => {
             if (!signal?.aborted) status.offline(key, saved?.savedAt ?? build);

@@ -95,7 +95,7 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
         }
       };
       const promise = client().then((c) =>
-        c.load(addressOf(entry), controller?.signal, update, app.modules[page.id], fresh, key),
+        c.load(addressOf(entry), controller?.signal, update, app.modules[page.id], fresh, key, page.id),
       );
       record = { controller, promise, background };
       records.set(key, record);
@@ -386,6 +386,7 @@ function RouteView({
         if (report) loads.delete(key);
         const [page, data] = await load;
         if (!live) return;
+        if (app.remote?.status?.outdated.has(key)) return done({ page });
         const meta = typeof page.meta === "function" ? page.meta({ data }) : page.meta;
         const title = meta?.find((t) => t.title)?.title;
         if (title) report?.("meta", title, 3);
@@ -493,7 +494,9 @@ function RouteView({
       </>
     );
   }
-  const Notice = app.remote?.status?.Notice;
+  const status = app.remote?.status;
+  if (report && status?.outdated.has(key)) return <status.Update />;
+  const Notice = status?.Notice;
   const Page = result.page?.default ?? loading?.default;
   if (result.error) return fail(result.error);
   return (

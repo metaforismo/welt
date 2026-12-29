@@ -193,6 +193,13 @@ class Boundary extends Component<{ children: ReactNode; fail: (error: Error) => 
   }
 }
 
+function addressOf(entry: RouteEntry) {
+  const search = Object.entries(entry.search)
+    .map(([key, value]) => encodeURIComponent(key) + "=" + encodeURIComponent(value))
+    .join("&");
+  return entry.pathname + (search ? "?" + search : "");
+}
+
 function RouteView({
   app,
   route,
@@ -300,7 +307,7 @@ function RouteView({
         <p>
           {process.env.NODE_ENV === "production"
             ? "This screen could not be opened."
-            : error.message + " " + route.file + ":" + (error.stack?.match(/:(\d+):\d+/)?.[1] ?? 1)}
+            : error.message + " " + route.file}
         </p>
         <button onClick={retry}>Try again</button>
       </>
@@ -310,7 +317,7 @@ function RouteView({
   if (result.error) return fail(result.error);
   return (
     <Boundary key={attempt} fail={fail}>
-      <Data.Provider value={result.data}>{Page ? <Page address={entry.pathname} /> : null}</Data.Provider>
+      <Data.Provider value={result.data}>{Page ? <Page address={addressOf(entry)} /> : null}</Data.Provider>
     </Boundary>
   );
 }

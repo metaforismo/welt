@@ -280,7 +280,8 @@ test("waiting: root layout error has file and line", async (t) => {
     _layout: 'export default function Layout(){throw Error("root fault")}',
     index: "export default ()=>null",
   });
-  await wait(() => labels().some((l) => /root fault.*_layout.tsx:\d+/s.test(l)));
+  await wait(() => labels().includes("root fault app/_layout.tsx"));
+  assert.doesNotMatch(labels().find((label) => label.startsWith("root fault")), /:\d+/);
 });
 test("waiting: stale promise cannot redirect after leaving", async (t) => {
   let fail, finish;
@@ -490,3 +491,26 @@ test("outside: dynamic web-only page preserves the current stack", async (t) => 
   assert.deepEqual(external, ["https://shop.example/posts/3?q=test"]);
   assert.equal(r.getState(), state);
 });
+
+test("missing page receives its search", async (t) => {
+  const { wait, labels } = await mount(t, {
+    index: "export default ()=>null",
+    "+not-found": "export default ({address})=> <p>{address}</p>",
+  }, undefined, "/missing?q=a%26b&page=3");
+  await wait(() => labels().includes("/missing?q=a%26b&page=3"));
+});
+
+for (const nativeRoot of [true, false]) {
+  test("mixed layouts with native root " + nativeRoot, async (t) => {
+    const { wait, labels, s } = await mount(t, {
+      [nativeRoot ? "_layout.native" : "_layout"]:
+        'import {Slot} from "welt";export default ()=> <div><nav><button>Outer</button></nav><Slot/></div>',
+      [nativeRoot ? "items/_layout" : "items/_layout.native"]:
+        'import {Slot} from "welt";export default ()=> <div><nav><button>Inner</button></nav><Slot/></div>',
+      "items/[id]": "export default ()=> <p>Page</p>",
+    }, undefined, "/items/3");
+    await wait(() => labels().includes("Page"));
+    assert.deepEqual(bars(s), [nativeRoot ? "Inner" : "Outer"]);
+    assert.ok(labels().includes(nativeRoot ? "Outer" : "Inner"));
+  });
+}

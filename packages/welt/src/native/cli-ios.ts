@@ -1,0 +1,220 @@
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { createDevServer, type DevServerHandle } from "./dev-server.js";
+
+export interface RunIosOptions {
+  readonly entry?: string;
+  readonly bundle?: string;
+  readonly hostDir?: string;
+  readonly simulator?: string;
+  readonly configuration?: "Debug" | "Release";
+  readonly derivedDataPath?: string;
+  readonly devServer?: boolean;
+  readonly port?: number;
+  readonly diagPort?: number;
+  readonly bundleId?: string;
+  readonly noLaunch?: boolean;
+  readonly dryRun?: boolean;
+}
+
+export interface RunIosResult {
+  readonly ok: boolean;
+  readonly appPath: string;
+  readonly bundlePath: string;
+  readonly simulatorId?: string;
+  readonly devServer?: DevServerHandle;
+}
+
+function runChecked(cmd: string, args: readonly string[], cwd?: string): string {
+  const res = spawnSync(cmd, args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (res.status !== 0) {
+    throw new Error(
+      `${cmd} ${args.join(" ")} failed (exit ${res.status}):\n${res.stderr || res.stdout}`,
+    );
+  }
+  return res.stdout ?? "";
+}
+
+function findHostIosDir(startDir: string): string {
+  let cur = resolve(startDir);
+  for (let i = 0; i < 6; i++) {
+    const candidate = join(cur, "hosts", "ios");
+    if (existsSync(join(candidate, "App", "WeltApp.xcodeproj"))) {
+      return candidate;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  throw new Error("Could not locate hosts/ios/App/WeltApp.xcodeproj. Pass --host-dir <path>.");
+}
+
+function resolveBootedOrNamedSimulator(requested?: string): string {
+  const raw = runChecked("xcrun", ["simctl", "list", "devices", "-j"]);
+  const parsed = JSON.parse(raw) as {
+    devices: Record<string, Array<{ udid: string; name: string; state: string; isAvailable: boolean }>>;
+  };
+  const all = Object.values(parsed.devices).flat().filter((d) => d.isAvailable);
+  if (requested) {
+    const exact = all.find((d) => d.udid === requested || d.name === requested);
+    if (!exact) throw new Error(`Simulator "${requested}" not found.`);
+    return exact.udid;
+  }
+  const booted = all.find((d) => d.state === "Booted");
+  if (booted) return booted.udid;
+  const iphone = all.find((d) => d.name.startsWith("iPhone"));
+  if (!iphone) throw new Error("No available iOS Simulator device found.");
+  return iphone.udid;
+}
+
+function buildJsBundle(entryPath: string, outPath: string): void {
+  mkdirSync(dirname(outPath), { recursive: true });
+  // Use bun build if available (fast, zero-config JSX/TSX/React bundling)
+  const bunCheck = spawnSync("which", ["bun"], { encoding: "utf8" });
+  if (bunCheck.status === 0) {
+    runChecked("bun", [
+      "build",
+      entryPath,
+      "--outfile",
+      outPath,
+      "--target",
+      "browser",
+      "--format",
+      "iife",
+      "--define",
+      'process.env.NODE_ENV="development"',
+    ]);
+    return;
+  }
+  throw new Error("No JS bundler found (install bun or pass a prebuilt --bundle <path>).");
+}
+
+export function parseRunIosArgs(argv: readonly string[]): RunIosOptions {
+  const opts: Record<string, unknown> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg) continue;
+    if (arg === "--entry" && argv[i + 1]) opts["entry"] = argv[++i];
+    else if (arg === "--bundle" && argv[i + 1]) opts["bundle"] = argv[++i];
+    else if (arg === "--host-dir" && argv[i + 1]) opts["hostDir"] = argv[++i];
+    else if (arg === "--simulator" && argv[i + 1]) opts["simulator"] = argv[++i];
+    else if (arg === "--configuration" && argv[i + 1]) opts["configuration"] = argv[++i];
+    else if (arg === "--derived-data" && argv[i + 1]) opts["derivedDataPath"] = argv[++i];
+    else if (arg === "--port" && argv[i + 1]) opts["port"] = Number(argv[++i]);
+    else if (arg === "--diag-port" && argv[i + 1]) opts["diagPort"] = Number(argv[++i]);
+    else if (arg === "--bundle-id" && argv[i + 1]) opts["bundleId"] = argv[++i];
+    else if (arg === "--dev-server") opts["devServer"] = true;
+    else if (arg === "--no-dev-server") opts["devServer"] = false;
+    else if (arg === "--no-launch") opts["noLaunch"] = true;
+    else if (arg === "--dry-run") opts["dryRun"] = true;
+  }
+  return opts as RunIosOptions;
+}
+
+/**
+ * Implements `welt run ios`:
+ * 1. Bundles the app JS (or copies `--bundle`) into the Xcode template's `bundle.js`
+ * 2. Builds `hosts/ios/App/WeltApp.xcodeproj` for `iphonesimulator` with `CODE_SIGNING_ALLOWED=NO`
+ *    (works on any Mac with Xcode without a paid Apple Developer account)
+ * 3. Starts the local Mac WebSocket dev server for fast refresh when `--dev-server` is enabled
+ * 4. Installs and launches the `.app` on the target iOS Simulator
+ */
+export async function runIosCommand(argvOrOptions: readonly string[] | RunIosOptions): Promise<RunIosResult> {
+  const opts: RunIosOptions = Array.isArray(argvOrOptions)
+    ? parseRunIosArgs(argvOrOptions)
+    : (argvOrOptions as RunIosOptions);
+  const hostIosDir = opts.hostDir ? resolve(opts.hostDir) : findHostIosDir(process.cwd());
+  const appProjectDir = join(hostIosDir, "App");
+  const xcodeproj = join(appProjectDir, "WeltApp.xcodeproj");
+  const bundleDest = join(appProjectDir, "WeltApp", "bundle.js");
+  const configuration = opts.configuration ?? "Debug";
+  const derivedDataPath = opts.derivedDataPath
+    ? resolve(opts.derivedDataPath)
+    : join(appProjectDir, ".build", "DerivedData");
+  const bundleId = opts.bundleId ?? "dev.welt.app";
+
+  if (opts.bundle) {
+    copyFileSync(resolve(opts.bundle), bundleDest);
+  } else if (opts.entry) {
+    buildJsBundle(resolve(opts.entry), bundleDest);
+  } else if (!existsSync(bundleDest)) {
+    writeFileSync(bundleDest, "console.log('Welt iOS bundle ready');\n", "utf8");
+  }
+
+  const appPath = join(derivedDataPath, "Build", "Products", `${configuration}-iphonesimulator`, "WeltApp.app");
+
+  if (opts.dryRun) {
+    return { ok: true, appPath, bundlePath: bundleDest };
+  }
+
+  runChecked("xcodebuild", [
+    "-project",
+    xcodeproj,
+    "-target",
+    "WeltApp",
+    "-configuration",
+    configuration,
+    "-sdk",
+    "iphonesimulator",
+    "ARCHS=arm64",
+    "ONLY_ACTIVE_ARCH=YES",
+    `SYMROOT=${derivedDataPath}/Build/Products`,
+    `OBJROOT=${derivedDataPath}/Build/Intermediates`,
+    "CODE_SIGNING_ALLOWED=NO",
+    "CODE_SIGNING_REQUIRED=NO",
+    "CODE_SIGN_IDENTITY=",
+    "build",
+  ]);
+
+  if (!existsSync(appPath)) {
+    throw new Error(`Expected built app at ${appPath}, but it was not found.`);
+  }
+
+  let devServer: DevServerHandle | undefined;
+  if (opts.devServer) {
+    const initialBundle = readFileSync(bundleDest, "utf8");
+    devServer = await createDevServer({
+      port: opts.port ?? 8081,
+      initialBundle,
+      onClientLog(level, message) {
+        process.stdout.write(`[ios:${level}] ${message}\n`);
+      },
+    });
+  }
+
+  if (opts.noLaunch) {
+    return { ok: true, appPath, bundlePath: bundleDest, devServer };
+  }
+
+  const udid = resolveBootedOrNamedSimulator(opts.simulator);
+  spawnSync("xcrun", ["simctl", "boot", udid], { stdio: "ignore" });
+  runChecked("xcrun", ["simctl", "bootstatus", udid, "-b"]);
+  runChecked("xcrun", ["simctl", "install", udid, appPath]);
+
+  const launchEnv: NodeJS.ProcessEnv = { ...process.env };
+  if (devServer) {
+    launchEnv["SIMCTL_CHILD_WELT_DEV_SERVER"] = devServer.url;
+  }
+  if (opts.diagPort) {
+    launchEnv["SIMCTL_CHILD_WELT_DIAG_PORT"] = String(opts.diagPort);
+  }
+
+  const launch = spawn("xcrun", ["simctl", "launch", udid, bundleId], {
+    env: launchEnv,
+    stdio: "inherit",
+  });
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    launch.once("error", rejectPromise);
+    launch.once("exit", (code) => {
+      if (code === 0) resolvePromise();
+      else rejectPromise(new Error(`simctl launch exited with code ${code}`));
+    });
+  });
+
+  return { ok: true, appPath, bundlePath: bundleDest, simulatorId: udid, devServer };
+}

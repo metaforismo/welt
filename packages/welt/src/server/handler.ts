@@ -525,6 +525,18 @@ export function createRequestHandler(
   }
 
   return async function handleRequest(request: Request, env?: unknown): Promise<Response> {
+    if (!request.headers.has("x-welt-app")) return respond(request, env);
+    const anonymous = !request.headers.has("cookie") && !request.headers.has("authorization");
+    const response = await respond(request, env);
+    // Inspect the final response, including cookies added by middleware and immutable redirects.
+    const headers = new Headers(response.headers);
+    const shared = anonymous && !headers.has("set-cookie");
+    headers.set("x-welt-shared", shared ? "1" : "0");
+    if (!shared) headers.set("cache-control", "private, no-store");
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  };
+
+  async function respond(request: Request, env?: unknown): Promise<Response> {
     if (request.url.length > maxUrlLength) {
       return new Response("URI too long", {
         status: 414,
@@ -641,7 +653,7 @@ export function createRequestHandler(
         Boolean(matchedApi),
       );
     }
-  };
+  }
 
   async function handlePageRoute(
     match: RouteMatch,
@@ -884,8 +896,12 @@ export function createRequestHandler(
             for (const n of names) collectedTags.add(n);
           },
         };
-        const value = await mod.loader(ctx);
-        return { id, value };
+        try {
+          return { id, value: await mod.loader(ctx) };
+        } catch (error) {
+          if (request.headers.has("x-welt-app") && error instanceof Response) return { id, value: error };
+          throw error;
+        }
       }),
     );
 

@@ -1,5 +1,7 @@
 import { createClientDeferredRegistry, hydrateDeferredValues } from "../runtime/deferred.js";
 
+import { files } from "../device/files.js";
+import { createPhoneStore } from "./phone-store.js";
 import { encodeFields, type Fields } from "./html.js";
 type Values = Record<string, unknown>;
 export async function plainValues(values: Values): Promise<Values> {
@@ -15,7 +17,9 @@ export async function plainValues(values: Values): Promise<Values> {
   return (await unwrap(values)) as Values;
 }
 
+type Page = () => Promise<{ phoneCache?: boolean }>;
 type Options = {
+  store?: ReturnType<typeof createPhoneStore>;
   staticAnswers?: Record<string, () => Promise<Values>>;
   server: string;
   buildId?: string;
@@ -23,7 +27,13 @@ type Options = {
   onExternal?: (to: string) => void;
 };
 
+export function appData(build: number, staticAnswers: Options["staticAnswers"]) {
+  const store = createPhoneStore({ files, now: Date.now, build });
+  return { createPhoneData: (options: Options) => createPhoneData({ ...options, staticAnswers, store }) };
+}
+
 export function createPhoneData({
+  store,
   staticAnswers,
   server,
   buildId,
@@ -38,12 +48,30 @@ export function createPhoneData({
       throw Error("The server could not be reached.");
     }
   }
-  async function request(address: string, signal?: AbortSignal): Promise<Values> {
+  async function request(address: string, signal?: AbortSignal, page?: Page): Promise<Values> {
     const response = await send(address + (address.includes("?") ? "&" : "?") + "_welt_data=1", {
       method: "GET",
       signal,
       headers: { ...headers, "x-welt-data": "1", accept: "application/x-ndjson, application/json" },
     });
+    if (store && response.headers.get("x-welt-shared") === "0") void store.forget(address);
+    const values = await parse(response, address);
+    if (store && response.headers.get("x-welt-shared") === "1") {
+      void Promise.all([plainValues(values), page?.()])
+        .then(([plain, route]) => {
+          if (!signal?.aborted)
+            return store.put(address, {
+              headers: response.headers,
+              status: response.status,
+              values: plain,
+              route,
+            });
+        })
+        .catch(() => {});
+    }
+    return values;
+  }
+  async function parse(response: Response, address: string): Promise<Values> {
     const type = response.headers.get("content-type") ?? "";
     const invalid = Error("Invalid response " + response.status + " for " + address);
     const registry = createClientDeferredRegistry();
@@ -110,12 +138,20 @@ export function createPhoneData({
     if (!initial || pending.size) throw invalid;
     return initial;
   }
-  async function load(address: string, signal?: AbortSignal, update?: (values: Values) => void) {
+  async function load(
+    address: string,
+    signal?: AbortSignal,
+    update?: (values: Values) => void,
+    page?: Page,
+    fresh = false,
+  ) {
+    if (fresh && server) return request(address, signal, page);
+    const saved = await store?.get(address);
     const builtin = staticAnswers?.[address];
-    if (builtin) {
-      const initial = await builtin();
+    if (saved || builtin) {
+      const initial = saved?.values ?? (await builtin!());
       if (server)
-        void request(address, signal)
+        void request(address, signal, page)
           .then(plainValues)
           .then((next) => {
             if (JSON.stringify(next) !== JSON.stringify(initial)) update?.(next);
@@ -124,7 +160,7 @@ export function createPhoneData({
       return initial;
     }
     if (!server) throw { [Symbol.for("welt.notFound")]: true };
-    return request(address, signal);
+    return request(address, signal, page);
   }
   async function submit(address: string, fields: Fields) {
     if (!/^\/(?!\/)/.test(address) || address.includes("\\")) throw Error("Invalid form address.");
@@ -147,6 +183,7 @@ export function createPhoneData({
     }
     if (!result || typeof result !== "object" || result.error || response.status >= 400)
       throw Error(result?.error?.message || invalid.message);
+    void store?.forget(address);
     const to = result.__weltRedirect;
     if (typeof to === "string" && (!/^\/(?!\/)/.test(to) || to.includes("\\"))) {
       onExternal?.(to);

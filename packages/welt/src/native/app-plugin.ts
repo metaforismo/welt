@@ -108,18 +108,13 @@ export function phoneAppPlugin(root: string, node = false, release = false): Plu
       const dataImport =
         "import(" + JSON.stringify(fileURLToPath(new URL("./phone-data.js", import.meta.url))) + ")";
       const dataModule =
-        builtins.length || (hasStatic && loadersById.length)
-          ? "()=>" +
-            dataImport +
-            ".then(m=>({createPhoneData:opts=>m.createPhoneData({...opts,staticAnswers:{" +
-            builtins.join(",") +
-            "}})}))"
-          : settings.server
-            ? "()=>" + dataImport
-            : "undefined";
+        settings.server || builtins.length || (hasStatic && loadersById.length)
+          ? `()=>data??=${dataImport}.then(m=>m.appData(${Date.now()},{${builtins.join(",")}}))`
+          : "undefined";
       return `export const tree = ${JSON.stringify(tree)};
         export const phone = ${JSON.stringify(settings)};
         export const loaderIds = ${JSON.stringify(loadersById)};
+        let data;
         export const dataModule = ${dataModule};
         export const modules = {${loaders.join(",\n")}};
         export const webOnly = ${JSON.stringify(webOnly)};

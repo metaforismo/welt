@@ -38,6 +38,7 @@ import { Toolbar, type ToolbarItem } from "./elements.js";
 export { useRouter };
 
 interface PageModule {
+  phoneCache?: boolean;
   default: ComponentType<{ error?: unknown; retry?: () => void; address?: string }>;
   meta?: readonly { title?: string }[] | ((context: { data: unknown }) => readonly { title?: string }[]);
 }
@@ -75,7 +76,7 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
     records.get(key)?.controller?.abort();
     records.delete(key);
   }
-  function load(route: RouteNode, entry: RouteEntry, background = false) {
+  function load(route: RouteNode, entry: RouteEntry, background = false, fresh = false) {
     const id = (entry as RouteEntry & { routeId?: string }).routeId;
     const page = id && app.tree.byId[id];
     if (!page || !app.loaderIds?.some((k) => k === page.id || page.layouts.includes(k))) return;
@@ -90,7 +91,9 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
           if (!background || active === key) publish(values);
         }
       };
-      const promise = client().then((c) => c.load(addressOf(entry), controller?.signal, update));
+      const promise = client().then((c) =>
+        c.load(addressOf(entry), controller?.signal, update, app.modules[page.id], fresh),
+      );
       record = { controller, promise, background };
       records.set(key, record);
       promise.then(update, () => {
@@ -119,7 +122,7 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
         const id = (e as RouteEntry & { routeId?: string }).routeId;
         if (!id) return;
         drop(e.key);
-        await load(app.tree.byId[id]!, e, e.key !== key);
+        await load(app.tree.byId[id]!, e, e.key !== key, true);
       }),
     );
   }

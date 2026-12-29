@@ -24,7 +24,7 @@ public enum WeltProtocolConstants {
     public static let validRemoveFlags: UInt32 = removeFlagDestroy
     public static let textFlagSelectable: UInt32 = 1 << 0
     public static let validTextFlags: UInt32 = textFlagSelectable
-    public static let validEventMaskLo: UInt32 = 0x0000_7FFF
+    public static let validEventMaskLo: UInt32 = 0x001F_FFFF
     public static let stylePropIdMax: UInt16 = 69
 }
 

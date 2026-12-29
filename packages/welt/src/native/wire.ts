@@ -64,6 +64,12 @@ export const WireEventBit = {
   tabSelect: 1 << 12,
   itemPress: 1 << 13,
   endReached: 1 << 14,
+  pan: 1 << 15,
+  pinch: 1 << 16,
+  rotate: 1 << 17,
+  hover: 1 << 18,
+  drag: 1 << 19,
+  drop: 1 << 20,
 } as const;
 
 export interface WireHandle {
@@ -443,6 +449,31 @@ export function compileStyleObject(style: WeltStyleObject | undefined | null): W
         break;
       }
       case "tintColor": set(parseColorRecord(64, raw)); break;
+      case "scaleX": {
+        const n = Number(raw);
+        if (Number.isFinite(n)) set({ propId: 65, tag: 5, value: n });
+        break;
+      }
+      case "scaleY": {
+        const n = Number(raw);
+        if (Number.isFinite(n)) set({ propId: 66, tag: 5, value: n });
+        break;
+      }
+      case "translateX": {
+        const n = Number(raw);
+        if (Number.isFinite(n)) set({ propId: 67, tag: 1, value: n });
+        break;
+      }
+      case "translateY": {
+        const n = Number(raw);
+        if (Number.isFinite(n)) set({ propId: 68, tag: 1, value: n });
+        break;
+      }
+      case "rotateDeg": {
+        const n = Number(raw);
+        if (Number.isFinite(n)) set({ propId: 69, tag: 5, value: n });
+        break;
+      }
       default:
         break;
     }

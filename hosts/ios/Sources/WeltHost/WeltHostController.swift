@@ -149,6 +149,8 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleContentSizeChange), name: UIContentSizeCategory.didChangeNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleContentSizeChange), name: UIAccessibility.boldTextStatusDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleContentSizeChange), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleContentSizeChange), name: UIAccessibility.darkerSystemColorsStatusDidChangeNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleKeyboardNotification(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleKeyboardNotification(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleKeyboardNotification(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -191,6 +193,8 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
         let dark = traitCollection.userInterfaceStyle == .dark
         let fontScale = fontScaleForCategory(traitCollection.preferredContentSizeCategory)
         let bold = UIAccessibility.isBoldTextEnabled
+        let reduceMotion = viewTree.motion.reduceMotionOverride ?? UIAccessibility.isReduceMotionEnabled
+        let highContrast = UIAccessibility.isDarkerSystemColorsEnabled
         let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let safe = view.safeAreaInsets
 
@@ -198,6 +202,8 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
         viewTree.traits.fontScale = fontScale
         viewTree.traits.boldText = bold
         viewTree.traits.isRTL = rtl
+        viewTree.traits.reduceMotion = reduceMotion
+        viewTree.traits.highContrast = highContrast
         viewTree.traits.safeArea = safe
 
         let screenBounds = view.bounds.size
@@ -208,6 +214,8 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
             "colorScheme": dark ? "dark" : "light",
             "fontScale": Double(fontScale),
             "boldText": bold,
+            "reduceMotion": reduceMotion,
+            "highContrast": highContrast,
             "isRTL": rtl,
             "keyboardHeight": Double(viewTree.traits.keyboardHeight),
             "safeArea": [
@@ -296,6 +304,24 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
     public func jsEngine(_ engine: WeltJSEngine, didEncounterError error: WeltJSError) {
         DispatchQueue.main.async {
             self.presentDevError(error)
+        }
+    }
+
+    public func jsEngine(_ engine: WeltJSEngine, didLoadStyleBundle data: Data) -> String? {
+        var err: String?
+        if Thread.isMainThread {
+            err = viewTree.loadCwhtBundle(data)
+        } else {
+            DispatchQueue.main.sync {
+                err = self.viewTree.loadCwhtBundle(data)
+            }
+        }
+        return err
+    }
+
+    public func jsEngine(_ engine: WeltJSEngine, didSetTheme themeId: UInt16) {
+        DispatchQueue.main.async {
+            self.viewTree.setRootTheme(themeId)
         }
     }
 
@@ -416,6 +442,30 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
             return runScrollBenchmark(body: body)
         }
 
+        if path == "/bench/motion-blocked-js" && method == "POST" {
+            return runMotionWhileJSBlockedBenchmark(body: body)
+        }
+
+        if path == "/diag/reduce-motion" && method == "POST" {
+            let obj = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let enabled = obj["enabled"] as? Bool
+            DispatchQueue.main.sync {
+                self.viewTree.motion.reduceMotionOverride = enabled
+                self.syncTraitsToEngine()
+                self.viewTree.refreshTraits()
+            }
+            return jsonResp(["ok": true, "reduceMotion": enabled as Any])
+        }
+
+        if path == "/diag/theme" && method == "POST" {
+            let obj = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let themeId = UInt16(clamping: max(0, obj["themeId"] as? Int ?? 0))
+            DispatchQueue.main.sync {
+                self.viewTree.setRootTheme(themeId)
+            }
+            return jsonResp(["ok": true, "themeId": Int(themeId)])
+        }
+
         if path == "/bench/eval" && method == "POST" {
             let script = String(data: body, encoding: .utf8) ?? ""
             let sem = DispatchSemaphore(value: 0)
@@ -496,6 +546,98 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
             "p95Ms": p95,
             "fps": fps,
             "physFootprintBytes": mem.physFootprintBytes,
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+        return (200, data)
+    }
+
+    /// Proves native CADisplayLink motion runs at 60 fps on the UI thread while JavaScriptCore
+    /// is synchronously blocked for 2,000+ ms on its dedicated JS thread.
+    private func runMotionWhileJSBlockedBenchmark(body: Data) -> (Int, Data) {
+        let obj = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        let blockMs = max(500, min(4000, obj["blockMs"] as? Int ?? 2000))
+        let sem = DispatchSemaphore(value: 0)
+        var jsBlockedMs: Double = 0
+        var frameTimesMs: [Double] = []
+        var sampledTx: [Double] = []
+        var interruptedVelocityContinuous = false
+
+        let jsSem = DispatchSemaphore(value: 0)
+        jsEngine.evaluate(
+            script: """
+            (() => {
+              const t0 = performance.now();
+              while (performance.now() - t0 < \(blockMs + 100)) {}
+              return String(performance.now() - t0);
+            })()
+            """,
+            sourceURL: "motion-block-js.js"
+        ) { res in
+            if case .success(let s) = res { jsBlockedMs = Double(s) ?? 0 }
+            jsSem.signal()
+        }
+
+        DispatchQueue.main.async {
+            // Create a temporary native box in window and drive it via WeltNativeMotionController
+            let box = UIView(frame: CGRect(x: 20, y: 120, width: 60, height: 60))
+            box.backgroundColor = .systemBlue
+            box.layer.cornerRadius = 12
+            self.view.addSubview(box)
+
+            var scalar = WeltAnimatedScalar(value: 0, isSpatial: true)
+            let start = CACurrentMediaTime()
+            let spec = WeltSpringSpec(response: 1.4, dampingFraction: 0.55)
+            scalar.animate(to: 280, transition: .spring(spec), at: start, reduceMotion: false)
+
+            var lastTs = start
+            var didInterrupt = false
+            self.viewTree.motion.onTickHook = { [weak self] now in
+                guard let self else { return }
+                let dtMs = (now - lastTs) * 1000.0
+                if !sampledTx.isEmpty { frameTimesMs.append(dtMs) }
+                lastTs = now
+
+                let elapsed = now - start
+                if !didInterrupt && elapsed >= 0.45 {
+                    didInterrupt = true
+                    let pBefore = scalar.sample(at: now)
+                    let vBefore = scalar.velocity(at: now)
+                    scalar.animate(to: 40, transition: .spring(spec), at: now, reduceMotion: false)
+                    let pAfter = scalar.sample(at: now)
+                    let vAfter = scalar.velocity(at: now)
+                    interruptedVelocityContinuous = abs(pBefore - pAfter) < 0.01 && abs(vBefore - vAfter) < 0.1
+                }
+
+                let tx = scalar.sample(at: now)
+                sampledTx.append(tx)
+                box.transform = CGAffineTransform(translationX: CGFloat(tx), y: 0)
+
+                if elapsed >= Double(blockMs) / 1000.0 {
+                    self.viewTree.motion.onTickHook = nil
+                    box.removeFromSuperview()
+                    sem.signal()
+                }
+            }
+            self.viewTree.motion.ensureDisplayLink()
+        }
+
+        _ = sem.wait(timeout: .now() + 10)
+        _ = jsSem.wait(timeout: .now() + 10)
+
+        let sorted = frameTimesMs.sorted()
+        let avg = sorted.isEmpty ? 0 : sorted.reduce(0, +) / Double(sorted.count)
+        let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+        let fps = avg > 0 ? 1000.0 / avg : 0
+        let payload: [String: Any] = [
+            "blockTargetMs": blockMs,
+            "jsBlockedMs": jsBlockedMs,
+            "frames": sorted.count,
+            "avgFrameMs": avg,
+            "p95FrameMs": p95,
+            "fps": fps,
+            "minTx": sampledTx.min() ?? 0,
+            "maxTx": sampledTx.max() ?? 0,
+            "interruptedVelocityContinuous": interruptedVelocityContinuous,
         ]
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
         return (200, data)

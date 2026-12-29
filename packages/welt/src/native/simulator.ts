@@ -495,6 +495,7 @@ export async function createSimulatorSession(
       colorScheme: hardware.appearance,
       fontScale,
       boldText: hardware.boldText,
+      reduceMotion: hardware.reduceMotion,
       isRTL: hardware.layoutDirection === "rightToLeft",
       safeArea: { top: device.safeTop, right: 0, bottom: device.safeBottom, left: 0 },
       window: { width: device.width, height: device.height, scale: device.scale },

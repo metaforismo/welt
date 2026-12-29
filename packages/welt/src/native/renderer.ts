@@ -104,6 +104,8 @@ export interface NativeEnvironment {
   readonly colorScheme: "light" | "dark";
   readonly fontScale: number;
   readonly boldText: boolean;
+  readonly reduceMotion: boolean;
+  readonly highContrast: boolean;
   readonly isRTL: boolean;
   readonly keyboardHeight: number;
   readonly safeArea: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
@@ -116,6 +118,8 @@ const DEFAULT_ENV: NativeEnvironment = {
   colorScheme: "light",
   fontScale: 1,
   boldText: false,
+  reduceMotion: false,
+  highContrast: false,
   isRTL: false,
   keyboardHeight: 0,
   safeArea: { top: 59, right: 0, bottom: 34, left: 0 },
@@ -186,6 +190,12 @@ const EVENT_PROP_MAP: ReadonlyArray<readonly [string, string, number]> = [
   ["onTabSelect", "tabSelect", WireEventBit.tabSelect],
   ["onItemPress", "itemPress", WireEventBit.itemPress],
   ["onEndReached", "endReached", WireEventBit.endReached],
+  ["onPan", "pan", WireEventBit.pan],
+  ["onPinch", "pinch", WireEventBit.pinch],
+  ["onRotate", "rotate", WireEventBit.rotate],
+  ["onHover", "hover", WireEventBit.hover],
+  ["onDrag", "drag", WireEventBit.drag],
+  ["onDrop", "drop", WireEventBit.drop],
 ];
 
 export interface NativeNodeInstance {

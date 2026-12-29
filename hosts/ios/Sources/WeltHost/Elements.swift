@@ -70,6 +70,7 @@ public final class WeltContainerView: UIView, WeltNodeView {
         }
     }
     public var baseOpacity: CGFloat = 1.0
+    public var onPressStateChange: ((Bool) -> Void)?
 
     public func configureEvents(mask: UInt32) {
         let wantsPress = (mask & (1 << 0)) != 0
@@ -111,6 +112,7 @@ public final class WeltContainerView: UIView, WeltNodeView {
         super.touchesBegan(touches, with: event)
         if isPressable && !isDisabled {
             alpha = baseOpacity * 0.72
+            onPressStateChange?(true)
         }
     }
 
@@ -118,6 +120,7 @@ public final class WeltContainerView: UIView, WeltNodeView {
         super.touchesEnded(touches, with: event)
         if isPressable && !isDisabled {
             alpha = baseOpacity
+            onPressStateChange?(false)
         }
     }
 
@@ -125,6 +128,7 @@ public final class WeltContainerView: UIView, WeltNodeView {
         super.touchesCancelled(touches, with: event)
         if isPressable && !isDisabled {
             alpha = baseOpacity
+            onPressStateChange?(false)
         }
     }
 }
@@ -287,6 +291,7 @@ public final class WeltScrollView: UIScrollView, UIScrollViewDelegate, WeltNodeV
     public var weltEmit: WeltEventEmitter?
 
     public let contentContainer = UIView()
+    public var onNativeScroll: ((_ offsetX: CGFloat, _ offsetY: CGFloat) -> Void)?
     private var wantsScrollEvents = false
     private var lastScrollEmitTime: CFTimeInterval = 0
     private var refreshCtrl: UIRefreshControl?
@@ -333,6 +338,7 @@ public final class WeltScrollView: UIScrollView, UIScrollViewDelegate, WeltNodeV
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        onNativeScroll?(contentOffset.x, contentOffset.y)
         guard wantsScrollEvents else { return }
         let now = CACurrentMediaTime()
         if now - lastScrollEmitTime < 0.016 { return }
@@ -423,6 +429,7 @@ public final class WeltListView: UIView, UICollectionViewDataSource, UICollectio
     public var weltEmit: WeltEventEmitter?
 
     public let collectionView: UICollectionView
+    public var onNativeScroll: ((_ offsetX: CGFloat, _ offsetY: CGFloat) -> Void)?
     private let flowLayout = UICollectionViewFlowLayout()
     private var items: [WeltListRowItem] = []
     private var rowHeight: CGFloat = 60
@@ -491,6 +498,7 @@ public final class WeltListView: UIView, UICollectionViewDataSource, UICollectio
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        onNativeScroll?(scrollView.contentOffset.x, scrollView.contentOffset.y)
         guard wantsScrollEvents else { return }
         let payload = "{\"x\":\(scrollView.contentOffset.x),\"y\":\(scrollView.contentOffset.y),\"contentHeight\":\(scrollView.contentSize.height)}"
         weltEmit?(weltSlot, weltGen, "scroll", payload)

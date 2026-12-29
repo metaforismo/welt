@@ -9,6 +9,8 @@ public struct WeltEnvironmentTraits {
     public var fontScale: CGFloat = 1.0
     public var boldText: Bool = false
     public var isRTL: Bool = false
+    public var reduceMotion: Bool = false
+    public var highContrast: Bool = false
     public var safeArea: UIEdgeInsets = .zero
     public var keyboardHeight: CGFloat = 0
 }
@@ -29,13 +31,18 @@ public struct WeltFrameEntry: Encodable {
 public final class WeltViewTree {
     public let state = WeltProtocolState()
     public let layoutEngine = WeltLayoutEngine()
+    public let motion = WeltNativeMotionController()
     public var emitEvent: WeltEventEmitter?
     public var traits = WeltEnvironmentTraits()
+    public private(set) var cwhtBundle: WeltCwhtBundle?
+    public private(set) var rootThemeId: UInt16 = 0
 
     public weak var rootContainerView: UIView?
     public weak var hostViewController: UIViewController?
 
     private var views: [UInt32: UIView] = [:]
+    private var gestures: [UInt32: WeltGestureAttachment] = [:]
+    private var nodeStateBits: [UInt32: UInt16] = [:]
     private var navStacks: [UInt32: WeltNavStackController] = [:]
     private var navScreens: [UInt32: WeltScreenViewController] = [:]
     private var tabBars: [UInt32: WeltTabBarController] = [:]
@@ -45,7 +52,103 @@ public final class WeltViewTree {
     private var activeRootController: UIViewController?
     private var lastBounds: CGSize = .zero
 
-    public init() {}
+    public init() {
+        motion.viewLookupHost = self
+    }
+
+    public func loadCwhtBundle(_ data: Data) -> String? {
+        switch WeltCwhtBundle.decode(data) {
+        case .failure(let err):
+            return "\(err.code): \(err.reason)"
+        case .success(let bundle):
+            self.cwhtBundle = bundle
+            refreshTraits()
+            return nil
+        }
+    }
+
+    /// Switches root theme directly in native code with zero JS re-renders.
+    public func setRootTheme(_ themeId: UInt16) {
+        rootThemeId = themeId
+        if let bundle = cwhtBundle {
+            traits.colorScheme = bundle.themeScheme(for: themeId) == 1 ? "dark" : "light"
+        }
+        for (_, node) in state.nodes {
+            if let v = views[node.slot] {
+                applyStyleAndProps(node: node, view: v, allowCwhtAnimation: true)
+            }
+        }
+        layoutNow()
+    }
+
+    public func setNodeStateBit(slot: UInt32, bit: UInt16, active: Bool) {
+        let prev = nodeStateBits[slot] ?? 0
+        let next = active ? (prev | bit) : (prev & ~bit)
+        guard next != prev else { return }
+        nodeStateBits[slot] = next
+        if let node = state.nodes[slot], let v = views[slot] {
+            applyStyleAndProps(node: node, view: v, allowCwhtAnimation: true)
+        }
+    }
+
+    public func effectiveEnvBits() -> UInt16 {
+        var bits: UInt16 = WeltCwhtEnvBit.ios | WeltCwhtEnvBit.touch
+        bits |= (traits.colorScheme == "dark") ? WeltCwhtEnvBit.dark : WeltCwhtEnvBit.light
+        if traits.isRTL { bits |= WeltCwhtEnvBit.rtl }
+        if lastBounds.width > lastBounds.height && lastBounds.height > 0 {
+            bits |= WeltCwhtEnvBit.landscape
+        } else {
+            bits |= WeltCwhtEnvBit.portrait
+        }
+        if traits.highContrast { bits |= WeltCwhtEnvBit.contrast }
+        if traits.reduceMotion || motion.reduceMotion { bits |= WeltCwhtEnvBit.reduced }
+        return bits
+    }
+
+    public func effectiveThemeId(for node: WeltLiveNode) -> UInt16 {
+        var cur: WeltLiveNode? = node
+        while let n = cur {
+            if let tid = intProp(n, "themeId"), tid >= 0 {
+                return UInt16(clamping: tid)
+            }
+            if let pSlot = n.parentSlot, pSlot != 0 {
+                cur = state.nodes[pSlot]
+            } else {
+                break
+            }
+        }
+        return rootThemeId
+    }
+
+    private func resolvedStyleMap(for node: WeltLiveNode, containerWidth: Double? = nil) -> (records: [UInt16: WeltStyleRecord], cwhtEval: WeltCwhtEvalResult?) {
+        let cwhtId = UInt16(clamping: max(0, intProp(node, "cwhtTableId") ?? Int(node.styleId)))
+        if let bundle = cwhtBundle, cwhtId > 0, bundle.tables[cwhtId] != nil {
+            var stateBits = nodeStateBits[node.slot] ?? 0
+            if boolProp(node, "disabled") == true { stateBits |= WeltCwhtStateBit.disabled }
+            if boolProp(node, "selected") == true { stateBits |= WeltCwhtStateBit.selected }
+            if boolProp(node, "checked") == true || boolProp(node, "value") == true { stateBits |= WeltCwhtStateBit.checked }
+            if boolProp(node, "open") == true { stateBits |= WeltCwhtStateBit.open }
+            if boolProp(node, "invalid") == true { stateBits |= WeltCwhtStateBit.invalid }
+            let vpW = lastBounds.width > 0 ? Double(lastBounds.width) : 393.0
+            let cW = containerWidth ?? Double(views[node.slot]?.superview?.bounds.width ?? lastBounds.width)
+            if let eval = bundle.evaluate(
+                tableId: cwhtId,
+                themeId: effectiveThemeId(for: node),
+                stateBits: stateBits,
+                envBits: effectiveEnvBits(),
+                viewportWidth: vpW,
+                containerWidth: cW > 0 ? cW : vpW,
+                fontScale: Double(traits.fontScale)
+            ) {
+                var merged = eval.records
+                for (k, v) in node.inlineStyles {
+                    merged[k] = v
+                }
+                return (merged, eval)
+            }
+        }
+        return (state.resolvedStyles(for: node), nil)
+    }
 
     public func applyCommit(_ data: Data) -> WeltProtocolError? {
         switch state.applyBuffer(data) {
@@ -189,8 +292,14 @@ public final class WeltViewTree {
         // Remove views/controllers for destroyed slots
         let liveSlots = Set(state.nodes.keys)
         for slot in Array(views.keys) where !liveSlots.contains(slot) {
-            views[slot]?.removeFromSuperview()
-            views.removeValue(forKey: slot)
+            gestures[slot]?.detach()
+            gestures.removeValue(forKey: slot)
+            nodeStateBits.removeValue(forKey: slot)
+            if let v = views.removeValue(forKey: slot) {
+                if !motion.handleWillRemove(slot: slot, view: v) {
+                    v.removeFromSuperview()
+                }
+            }
         }
         for slot in Array(navScreens.keys) where !liveSlots.contains(slot) {
             navScreens.removeValue(forKey: slot)
@@ -252,6 +361,10 @@ public final class WeltViewTree {
     }
 
     private func teardownAll() {
+        motion.reset()
+        for (_, g) in gestures { g.detach() }
+        gestures.removeAll()
+        nodeStateBits.removeAll()
         for (_, v) in views { v.removeFromSuperview() }
         views.removeAll()
         for (_, vc) in presentedSheets { vc.dismiss(animated: false) }
@@ -354,6 +467,28 @@ public final class WeltViewTree {
             nv.weltGen = node.gen
             nv.weltEmit = { [weak self] slot, gen, event, payload in
                 self?.emitEvent?(slot, gen, event, payload)
+            }
+        }
+        if let cv = v as? WeltContainerView {
+            let s = node.slot
+            cv.onPressStateChange = { [weak self] pressed in
+                self?.setNodeStateBit(slot: s, bit: WeltCwhtStateBit.press, active: pressed)
+            }
+        }
+        if let sv = v as? WeltScrollView {
+            let s = node.slot
+            sv.onNativeScroll = { [weak self] ox, oy in
+                guard let self else { return }
+                let tid = self.state.nodes[s].flatMap { self.stringProp($0, "testID") }
+                self.motion.notifyScroll(sourceSlot: s, sourceTestID: tid, offsetX: ox, offsetY: oy)
+            }
+        }
+        if let lv = v as? WeltListView {
+            let s = node.slot
+            lv.onNativeScroll = { [weak self] ox, oy in
+                guard let self else { return }
+                let tid = self.state.nodes[s].flatMap { self.stringProp($0, "testID") }
+                self.motion.notifyScroll(sourceSlot: s, sourceTestID: tid, offsetX: ox, offsetY: oy)
             }
         }
         views[node.slot] = v
@@ -565,8 +700,10 @@ public final class WeltViewTree {
 
     // MARK: - Style, Props, & Accessibility
 
-    private func applyStyleAndProps(node: WeltLiveNode, view: UIView) {
-        let styles = state.resolvedStyles(for: node)
+    private func applyStyleAndProps(node: WeltLiveNode, view: UIView, allowCwhtAnimation: Bool = false) {
+        let resolved = resolvedStyleMap(for: node)
+        let styles = resolved.records
+        let cwhtEval = resolved.cwhtEval
 
         // Visual styles
         if let bg = WeltColorResolver.resolve(styles[42]) {
@@ -581,13 +718,27 @@ public final class WeltViewTree {
         view.layer.borderWidth = CGFloat(bw)
 
         if let radius = styles[45]?.floatValue {
-            view.layer.cornerRadius = CGFloat(max(0, radius))
+            let rVal = max(0, Double(radius))
+            if allowCwhtAnimation, let ce = cwhtEval, ce.shouldAnimate {
+                let trans = WeltSpringSpec.fromCwht(durationMs: ce.motionDurationMs, bounceQ8: ce.motionBounceQ8)
+                motion.animateProperty(slot: node.slot, view: view, property: .borderRadius, to: rVal, transition: trans)
+            } else {
+                view.layer.cornerRadius = CGFloat(rVal)
+            }
         }
         if let overflow = styles[37]?.uintValue {
             view.clipsToBounds = (overflow == 1 || overflow == 2)
         }
         let opacity = CGFloat(styles[50]?.floatValue ?? 1.0)
-        if let container = view as? WeltContainerView {
+        if allowCwhtAnimation, let ce = cwhtEval, ce.shouldAnimate {
+            let trans = WeltSpringSpec.fromCwht(durationMs: ce.motionDurationMs, bounceQ8: ce.motionBounceQ8)
+            motion.animateProperty(slot: node.slot, view: view, property: .opacity, to: Double(opacity), transition: trans)
+            if let container = view as? WeltContainerView {
+                container.baseOpacity = opacity
+                container.isDisabled = boolProp(node, "disabled") ?? false
+                container.configureEvents(mask: node.eventMaskLo)
+            }
+        } else if let container = view as? WeltContainerView {
             container.baseOpacity = opacity
             container.isDisabled = boolProp(node, "disabled") ?? false
             container.configureEvents(mask: node.eventMaskLo)
@@ -611,20 +762,31 @@ public final class WeltViewTree {
         }
 
         // Transforms
-        let sx = CGFloat(styles[65]?.floatValue ?? 1)
-        let sy = CGFloat(styles[66]?.floatValue ?? 1)
-        let tx = CGFloat(styles[67]?.floatValue ?? 0)
-        let ty = CGFloat(styles[68]?.floatValue ?? 0)
-        let rot = CGFloat(styles[69]?.floatValue ?? 0) * .pi / 180.0
-        if sx != 1 || sy != 1 || tx != 0 || ty != 0 || rot != 0 {
+        let sx = Double(styles[65]?.floatValue ?? 1)
+        let sy = Double(styles[66]?.floatValue ?? 1)
+        let tx = Double(styles[67]?.floatValue ?? 0)
+        let ty = Double(styles[68]?.floatValue ?? 0)
+        let rot = Double(styles[69]?.floatValue ?? 0)
+        motion.setBaseTransform(slot: node.slot, tx: tx, ty: ty, sx: sx, sy: sy, rot: rot)
+        if allowCwhtAnimation, let ce = cwhtEval, ce.shouldAnimate {
+            let trans = WeltSpringSpec.fromCwht(durationMs: ce.motionDurationMs, bounceQ8: ce.motionBounceQ8)
+            motion.animateProperty(slot: node.slot, view: view, property: .translateX, to: tx, transition: trans)
+            motion.animateProperty(slot: node.slot, view: view, property: .translateY, to: ty, transition: trans)
+            motion.animateProperty(slot: node.slot, view: view, property: .scaleX, to: sx, transition: trans)
+            motion.animateProperty(slot: node.slot, view: view, property: .scaleY, to: sy, transition: trans)
+            motion.animateProperty(slot: node.slot, view: view, property: .rotateDeg, to: rot, transition: trans)
+        } else if sx != 1 || sy != 1 || tx != 0 || ty != 0 || rot != 0 {
             var t = CGAffineTransform.identity
-            t = t.translatedBy(x: tx, y: ty)
-            t = t.rotated(by: rot)
-            t = t.scaledBy(x: sx, y: sy)
+            t = t.translatedBy(x: CGFloat(tx), y: CGFloat(ty))
+            t = t.rotated(by: CGFloat(rot * .pi / 180.0))
+            t = t.scaledBy(x: CGFloat(sx), y: CGFloat(sy))
             view.transform = t
         } else {
             view.transform = .identity
         }
+
+        // Configure declarative native motion, links, and gestures
+        configureMotionAndGestures(node: node, view: view)
 
         // RTL semantic direction
         if let dir = styles[38]?.uintValue {
@@ -839,7 +1001,7 @@ public final class WeltViewTree {
                 return nil
             }
 
-            let styles = state.resolvedStyles(for: node)
+            let styles = resolvedStyleMap(for: node, containerWidth: Double(size.width)).records
             var style = WeltLayoutEngine.style(from: styles, defaultDirection: traits.isRTL ? 1 : 0, isColumnDefault: true)
             var hasMeasure = false
             let tag = UInt64(slot)
@@ -936,7 +1098,7 @@ public final class WeltViewTree {
         for (slot, lid) in slotToLayoutId {
             guard let view = views[slot], let node = state.nodes[slot] else { continue }
             let rect = layoutEngine.rect(for: lid)
-            view.frame = rect
+            motion.applyLaidOutFrame(rect, forSlot: slot, view: view)
             if let sv = view as? WeltScrollView {
                 let contentSz = layoutEngine.contentSize(for: lid)
                 let cw = max(rect.width, contentSz.width)
@@ -949,6 +1111,164 @@ public final class WeltViewTree {
                 emitEvent?(slot, node.gen, "layout", payload)
             }
         }
+    }
+
+    // MARK: - Motion & Gesture Parsing
+
+    private func jsonDictProp(_ node: WeltLiveNode, _ key: String) -> [String: Any]? {
+        guard case .json(let str) = node.props[key],
+              let data = str.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
+
+    private func jsonListOrDictProp(_ node: WeltLiveNode, _ key: String) -> [[String: Any]] {
+        guard case .json(let str) = node.props[key],
+              let data = str.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data) else {
+            return []
+        }
+        if let arr = raw as? [[String: Any]] { return arr }
+        if let dict = raw as? [String: Any] { return [dict] }
+        return []
+    }
+
+    private func parseInterpolation(_ dict: [String: Any]) -> WeltMotionInterpolation? {
+        guard let ins = dict["inputRange"] as? [Double],
+              let outs = dict["outputRange"] as? [Double],
+              ins.count >= 2, outs.count >= 2 else {
+            return nil
+        }
+        let mode = WeltExtrapolateMode(rawValue: (dict["extrapolate"] as? String) ?? "clamp") ?? .clamp
+        return WeltMotionInterpolation(inputRange: ins, outputRange: outs, extrapolate: mode)
+    }
+
+    private func configureMotionAndGestures(node: WeltLiveNode, view: UIView) {
+        let enterCfg = jsonDictProp(node, "enter")
+        let exitCfg = jsonDictProp(node, "exit")
+        let layoutTrans = jsonDictProp(node, "layoutTransition")
+        let motionCfg = jsonDictProp(node, "motion")
+        let sharedId = stringProp(node, "sharedElementId")
+
+        let scrollLinkDicts = jsonListOrDictProp(node, "scrollLink")
+        var parsedScrollLinks: [WeltScrollLinkBinding] = []
+        for d in scrollLinkDicts {
+            guard let propName = d["property"] as? String,
+                  let prop = WeltAnimatedProperty(rawValue: propName),
+                  let interp = parseInterpolation(d) else { continue }
+            let srcTid = (d["sourceTestID"] as? String) ?? ""
+            let srcSlot = (d["sourceSlot"] as? Int).map { UInt32($0) }
+            let axis = (d["axis"] as? String) ?? "y"
+            parsedScrollLinks.append(WeltScrollLinkBinding(
+                sourceTestID: srcTid,
+                sourceSlot: srcSlot,
+                targetSlot: node.slot,
+                axis: axis,
+                property: prop,
+                interpolation: interp
+            ))
+        }
+
+        let gestureLinkDicts = jsonListOrDictProp(node, "gestureLink")
+        var parsedGestureLinks: [WeltGestureLinkBinding] = []
+        var hasPanLink = false
+        var hasPinchLink = false
+        var hasRotateLink = false
+        for d in gestureLinkDicts {
+            let gesture = (d["gesture"] as? String) ?? "pan"
+            let axis = (d["axis"] as? String) ?? "x"
+            let propName = (d["property"] as? String) ?? (gesture == "pinch" ? "scaleX" : gesture == "rotate" ? "rotateDeg" : axis == "y" ? "translateY" : "translateX")
+            guard let prop = WeltAnimatedProperty(rawValue: propName) else { continue }
+            let targetSlot: UInt32 = {
+                if let tid = d["targetTestID"] as? String, let found = findSlot(testID: tid) { return found }
+                return node.slot
+            }()
+            let snapBack = (d["snapBack"] as? [String: Any]).map { WeltTransitionSpec.parse(from: $0) }
+            var rb: (Double, Double)?
+            if let rArr = d["rubberBand"] as? [Double], rArr.count == 2 {
+                rb = (rArr[0], rArr[1])
+            }
+            parsedGestureLinks.append(WeltGestureLinkBinding(
+                sourceSlot: node.slot,
+                targetSlot: targetSlot,
+                gesture: gesture,
+                axis: axis,
+                property: prop,
+                interpolation: parseInterpolation(d),
+                snapBack: snapBack,
+                rubberBandRange: rb
+            ))
+            if gesture == "pan" { hasPanLink = true }
+            if gesture == "pinch" { hasPinchLink = true }
+            if gesture == "rotate" { hasRotateLink = true }
+        }
+
+        if enterCfg != nil || exitCfg != nil || layoutTrans != nil || motionCfg != nil
+            || sharedId != nil || !parsedScrollLinks.isEmpty || !parsedGestureLinks.isEmpty {
+            motion.configureNode(
+                slot: node.slot,
+                view: view,
+                enter: enterCfg,
+                exit: exitCfg,
+                layoutTransition: layoutTrans,
+                motion: motionCfg,
+                sharedElementId: sharedId,
+                scrollLinks: parsedScrollLinks,
+                gestureLinks: parsedGestureLinks
+            )
+        }
+
+        let draggable = boolProp(node, "draggable") ?? false
+        let droppable = boolProp(node, "droppable") ?? false
+        let cwhtId = UInt16(clamping: max(0, intProp(node, "cwhtTableId") ?? Int(node.styleId)))
+        let hasCwhtHover = cwhtBundle?.tables[cwhtId]?.variants.contains { ($0.stateMask & WeltCwhtStateBit.hover) != 0 } ?? false
+        let gestureBits: UInt32 = (1 << 1) | (1 << 15) | (1 << 16) | (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
+        let needsGesture = (node.eventMaskLo & gestureBits) != 0
+            || hasPanLink || hasPinchLink || hasRotateLink || hasCwhtHover || draggable || droppable
+
+        if needsGesture {
+            let att = gestures[node.slot] ?? {
+                let a = WeltGestureAttachment(slot: node.slot, gen: node.gen, view: view)
+                a.motionController = motion
+                a.emitEvent = { [weak self] s, g, name, payload in
+                    self?.emitEvent?(s, g, name, payload)
+                }
+                a.onCwhtStateChange = { [weak self] s, bit, active in
+                    self?.setNodeStateBit(slot: s, bit: bit, active: active)
+                }
+                a.findDropTarget = { [weak self] pt, excluding in
+                    self?.findDropTarget(at: pt, excluding: excluding)
+                }
+                gestures[node.slot] = a
+                return a
+            }()
+            att.configure(
+                eventMask: node.eventMaskLo,
+                hasPanLink: hasPanLink,
+                hasPinchLink: hasPinchLink,
+                hasRotateLink: hasRotateLink,
+                hasCwhtHover: hasCwhtHover,
+                draggable: draggable,
+                dragPayload: stringProp(node, "dragPayload") ?? stringProp(node, "testID") ?? "\(node.slot)",
+                droppable: droppable,
+                longPressMinDuration: doubleProp(node, "longPressMinDuration") ?? 0.45
+            )
+        } else if let existing = gestures.removeValue(forKey: node.slot) {
+            existing.detach()
+        }
+    }
+
+    private func findDropTarget(at pointInWindow: CGPoint, excluding: UInt32) -> (slot: UInt32, gen: UInt32, view: UIView)? {
+        for (slot, att) in gestures where slot != excluding && att.isDropTarget {
+            guard let v = views[slot], let win = v.window, !v.isHidden, let node = state.nodes[slot] else { continue }
+            let frameInWin = v.convert(v.bounds, to: win)
+            if frameInWin.contains(pointInWindow) {
+                return (slot, node.gen, v)
+            }
+        }
+        return nil
     }
 
     // MARK: - Helpers

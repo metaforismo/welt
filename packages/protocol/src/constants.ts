@@ -81,9 +81,15 @@ export const EventBit = {
   tabSelect: 1 << 12,
   itemPress: 1 << 13,
   endReached: 1 << 14,
+  pan: 1 << 15,
+  pinch: 1 << 16,
+  rotate: 1 << 17,
+  hover: 1 << 18,
+  drag: 1 << 19,
+  drop: 1 << 20,
 } as const;
 
-export const VALID_EVENT_MASK_LO = 0x0000_7fff;
+export const VALID_EVENT_MASK_LO = 0x001f_ffff;
 
 export const StyleValueTag = {
   Auto: 0,

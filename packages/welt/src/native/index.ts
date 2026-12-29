@@ -1,4 +1,5 @@
 export * from "./wire.js";
+export * from "./motion.js";
 export * from "./reconciler-types.js";
 export * from "./renderer.js";
 export * from "./elements.js";

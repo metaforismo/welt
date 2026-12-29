@@ -21,6 +21,13 @@ public protocol WeltJSEngineDelegate: AnyObject {
     func jsEngine(_ engine: WeltJSEngine, didReceiveCommit data: Data) -> (code: String, rowIndex: Int, reason: String)?
     func jsEngine(_ engine: WeltJSEngine, didLog level: String, message: String)
     func jsEngine(_ engine: WeltJSEngine, didEncounterError error: WeltJSError)
+    func jsEngine(_ engine: WeltJSEngine, didLoadStyleBundle data: Data) -> String?
+    func jsEngine(_ engine: WeltJSEngine, didSetTheme themeId: UInt16)
+}
+
+public extension WeltJSEngineDelegate {
+    func jsEngine(_ engine: WeltJSEngine, didLoadStyleBundle data: Data) -> String? { nil }
+    func jsEngine(_ engine: WeltJSEngine, didSetTheme themeId: UInt16) {}
 }
 
 /// Hosts JavaScriptCore on its own dedicated thread with a RunLoop, exposing console, timers,
@@ -244,6 +251,42 @@ public final class WeltJSEngine: NSObject {
             return NSNull()
         }
         ctx.setObject(commitBlock, forKeyedSubscript: "__weltCommit" as NSString)
+
+        // Cordwain CWHT v1 binary style bundle loader (loaded once; zero JS per state/theme change)
+        let loadStyleBundleBlock: @convention(block) (JSValue) -> Any? = { [weak self] value in
+            guard let self, let ctx = self.context else { return nil }
+            let jsCtxRef = ctx.jsGlobalContextRef
+            let objRef = value.jsValueRef
+            var exc: JSValueRef?
+            let typedType = JSValueGetTypedArrayType(jsCtxRef, objRef, &exc)
+            let data: Data
+            if typedType != kJSTypedArrayTypeNone, let obj = JSValueToObject(jsCtxRef, objRef, &exc) {
+                let len = JSObjectGetTypedArrayByteLength(jsCtxRef, obj, &exc)
+                let off = JSObjectGetTypedArrayByteOffset(jsCtxRef, obj, &exc)
+                if len == 0 {
+                    data = Data()
+                } else if let basePtr = JSObjectGetTypedArrayBytesPtr(jsCtxRef, obj, &exc) {
+                    data = Data(bytes: basePtr.advanced(by: off), count: len)
+                } else {
+                    return "Could not read CWHT TypedArray bytes"
+                }
+            } else if value.isArray, let arr = value.toArray() as? [NSNumber] {
+                data = Data(arr.map { $0.uint8Value })
+            } else {
+                return "Expected Uint8Array CWHT bundle"
+            }
+            if let err = self.delegate?.jsEngine(self, didLoadStyleBundle: data) {
+                return err
+            }
+            return NSNull()
+        }
+        ctx.setObject(loadStyleBundleBlock, forKeyedSubscript: "__weltLoadStyleBundle" as NSString)
+
+        let setThemeBlock: @convention(block) (Int32) -> Void = { [weak self] tid in
+            guard let self else { return }
+            self.delegate?.jsEngine(self, didSetTheme: UInt16(clamping: max(0, tid)))
+        }
+        ctx.setObject(setThemeBlock, forKeyedSubscript: "__weltSetTheme" as NSString)
 
         // Native fetch backed by URLSession
         let fetchBlock: @convention(block) (String, String, [String: String], String?, JSValue, JSValue) -> Void = {

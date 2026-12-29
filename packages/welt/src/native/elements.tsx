@@ -1,8 +1,22 @@
 import { createElement, type ReactNode } from "react";
+import type {
+  DragGestureEvent,
+  DropGestureEvent,
+  GestureLinkBinding,
+  HoverGestureEvent,
+  MotionTarget,
+  MotionTransition,
+  PanGestureEvent,
+  PinchGestureEvent,
+  RotateGestureEvent,
+  ScrollLinkBinding,
+} from "./motion.js";
 import type { WeltStyleObject } from "./wire.js";
 
 export interface CommonProps {
   style?: WeltStyleObject | readonly (WeltStyleObject | false | null | undefined)[];
+  cwhtTableId?: number;
+  themeId?: number;
   testID?: string;
   accessibilityLabel?: string;
   accessibilityHint?: string;
@@ -10,8 +24,26 @@ export interface CommonProps {
   accessibilityRole?: string;
   accessibilityHidden?: boolean;
   accessibilityActions?: readonly string[];
+  enter?: MotionTarget;
+  exit?: MotionTarget;
+  motion?: MotionTarget;
+  layoutTransition?: MotionTransition;
+  sharedElementId?: string;
+  scrollLink?: ScrollLinkBinding | readonly ScrollLinkBinding[];
+  gestureLink?: GestureLinkBinding | readonly GestureLinkBinding[];
+  draggable?: boolean;
+  dragPayload?: string;
+  droppable?: boolean;
+  longPressMinDuration?: number;
   onLayout?: (e: { x: number; y: number; width: number; height: number }) => void;
   onAction?: (e: { name?: string; index?: number; title?: string }) => void;
+  onLongPress?: (e: { state?: string; x?: number; y?: number }) => void;
+  onPan?: (e: PanGestureEvent) => void;
+  onPinch?: (e: PinchGestureEvent) => void;
+  onRotate?: (e: RotateGestureEvent) => void;
+  onHover?: (e: HoverGestureEvent) => void;
+  onDrag?: (e: DragGestureEvent) => void;
+  onDrop?: (e: DropGestureEvent) => void;
   children?: ReactNode;
 }
 

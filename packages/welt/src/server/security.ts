@@ -271,6 +271,11 @@ export function verifyCsrfOrigin(request: Request, options: CsrfCheckOptions = {
     request.headers.has("cookie") &&
     secFetchSite !== "same-origin"
   ) {
+    // Origin and Referer were absent. Never override even an empty Sec-Fetch-Site.
+    if (secFetchSite === null) {
+      const app = request.headers.get("x-welt-app")?.trim();
+      if (app && app.length <= 200) return;
+    }
     throw new SecurityError(
       "WELT_ERR_CSRF",
       403,

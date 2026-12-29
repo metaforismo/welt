@@ -89,3 +89,6 @@ Use `<Form method="post">` for an action or call `useSubmit()` with the action p
 The phone sends text fields only. GET forms navigate with the fields in the search string.
 Read `useNavigation().state` for submission progress and `useActionData()` for the result.
 A failed submission keeps the fields in place. The error page's retry callback sends the form again.
+
+Do not remove the Origin header in a proxy in front of Welt.
+Welt uses it to reject cross-site forms even when the request includes the phone app header.

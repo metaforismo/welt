@@ -19,6 +19,7 @@ import { discoverRouteTree } from "../router/scan.js";
 import { generateRouteTypes } from "../router/typegen.js";
 import { formatJunitXml, runWeltTests, type WeltTestRunResult } from "../test/runner.js";
 import type { TestTarget } from "../test/types.js";
+import { runMcpStdioServer } from "../mcp/server.js";
 import { verifyProject, type VerifyProfileName } from "../verify/index.js";
 import { buildProject } from "../vite/build.js";
 import { startDevServer } from "../vite/dev.js";
@@ -132,7 +133,8 @@ Usage:
   welt verify [--url url] [--routes /,/about] [--profiles ...] [--root dir] [--json]
   welt describe <route-or-url> [--url url] [--viewport WxH] [--color-scheme light|dark] [--root dir] [--json]
   welt shot <route-or-url> [--out file.png] [--full-page] [--url url] [--viewport WxH] [--color-scheme light|dark] [--root dir] [--json]
-  welt drive <start|open|tap|type|choose|scroll|back|describe|shot|state|styles|stop> [args...] [--socket path] [--url url] [--root dir] [--json]`;
+  welt drive <start|open|tap|type|choose|scroll|back|describe|shot|state|styles|stop> [args...] [--socket path] [--url url] [--root dir] [--json]
+  welt mcp [--url url] [--viewport WxH] [--root dir]`;
 
 const VALID_ADAPTERS: ReadonlySet<string> = new Set([
   "static",
@@ -640,6 +642,17 @@ async function main(): Promise<void> {
           res.ok ? human : (res.message ?? `Drive error [${res.code}]`),
         );
         process.exit(res.ok ? EXIT_OK : EXIT_ERROR);
+      }
+
+      case "mcp": {
+        const vp = parseViewportFlag(parsed.flags.viewport);
+        await runMcpStdioServer({
+          root,
+          url: typeof parsed.flags.url === "string" ? parsed.flags.url : undefined,
+          width: vp?.width,
+          height: vp?.height,
+        });
+        process.exit(EXIT_OK);
       }
 
       case "run": {

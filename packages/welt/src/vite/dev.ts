@@ -58,6 +58,7 @@ window.$RefreshSig$ = () => (t) => t;
       clientEntryScripts: [VIRTUAL_CLIENT_URL],
       devHeadHtml,
       maxBodyBytes: config.security.maxBodyBytes,
+      bodyTimeoutMs: config.security.bodyTimeoutMs,
       maxUrlLength: config.security.maxUrlLength,
       csrfProtection: config.security.csrfProtection,
       allowedRedirectOrigins: config.security.allowedRedirectOrigins,

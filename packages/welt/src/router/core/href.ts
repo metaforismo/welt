@@ -14,17 +14,28 @@ export type RegisteredPath = keyof RouteTypeRegistry extends never
 
 export type ParamsFor<Path extends string> = Path extends keyof RouteTypeRegistry
   ? RouteTypeRegistry[Path] extends { readonly params: infer P }
-    ? P
-    : Record<string, string | undefined>
-  : Record<string, string | undefined>;
+    ? { readonly [K in keyof P]: P[K] extends string ? string | number : P[K] | number | undefined }
+    : Readonly<Record<string, string | number | undefined>>
+  : Readonly<Record<string, string | number | undefined>>;
+
+type RequiredKeys<T> = {
+  [K in keyof T]-?: Record<never, never> extends Pick<T, K> ? never : K;
+}[keyof T];
 
 export type SearchValue = string | number | boolean | readonly string[] | undefined;
 
+export type HrefParamsArg<Path extends string> = keyof RouteTypeRegistry extends never
+  ? [params?: Readonly<Record<string, string | number | undefined>>, search?: Readonly<Record<string, SearchValue>>]
+  : RequiredKeys<ParamsFor<Path>> extends never
+    ? [params?: ParamsFor<Path>, search?: Readonly<Record<string, SearchValue>>]
+    : [params: ParamsFor<Path>, search?: Readonly<Record<string, SearchValue>>];
+
 export function href<Path extends RegisteredPath>(
   pattern: Path,
-  params?: Readonly<Record<string, string | number | undefined>>,
-  search?: Readonly<Record<string, SearchValue>>,
+  ...rest: HrefParamsArg<Path>
 ): string {
+  const params = rest[0] as Readonly<Record<string, string | number | undefined>> | undefined;
+  const search = rest[1] as Readonly<Record<string, SearchValue>> | undefined;
   const segments = parsePathToSegments(pattern);
   const parts: string[] = [];
 

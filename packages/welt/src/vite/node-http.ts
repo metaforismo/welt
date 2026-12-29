@@ -4,7 +4,7 @@ import { extname } from "node:path";
 import { Readable } from "node:stream";
 import { computeEtag } from "../server/cache.js";
 import { isReadableFile, resolveConfinedPath } from "../server/fs-security.js";
-import { SecurityError } from "../server/security.js";
+import { SecurityError, extractRawPathname } from "../server/security.js";
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -33,7 +33,10 @@ export function contentTypeForFile(filePath: string): string {
 
 export function nodeRequestToWeb(req: IncomingMessage, origin: string): Request {
   const rawUrl = req.url ?? "/";
-  const fullUrl = new URL(rawUrl, origin).toString();
+  // Never allow `new URL("//evil.example/...", origin)` to replace the request origin!
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const safePath = rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`;
+  const fullUrl = `${cleanOrigin}${safePath}`;
   const headers = new Headers();
   for (const [key, val] of Object.entries(req.headers)) {
     if (val === undefined) continue;
@@ -43,6 +46,9 @@ export function nodeRequestToWeb(req: IncomingMessage, origin: string): Request 
       headers.set(key, val);
     }
   }
+  // Preserve the exact pre-WHATWG-normalized wire pathname so the handler can reject
+  // raw `/%2e%2e` or `/../` even after `new Request()` collapses dot segments.
+  headers.set("x-welt-raw-pathname", extractRawPathname(safePath));
   const method = (req.method ?? "GET").toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
   const init: RequestInit & { duplex?: "half" } = {
@@ -60,6 +66,28 @@ export async function writeWebResponseToNode(
   webRes: Response,
   nodeRes: ServerResponse,
 ): Promise<void> {
+  // Emit 103 Early Hints for stylesheet / modulepreload links on 200 HTML responses when supported.
+  const linkHeader = webRes.headers.get("link");
+  if (
+    webRes.status === 200 &&
+    linkHeader &&
+    (webRes.headers.get("content-type") ?? "").includes("text/html") &&
+    typeof nodeRes.writeEarlyHints === "function" &&
+    !nodeRes.headersSent
+  ) {
+    try {
+      const links = linkHeader
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (links.length > 0) {
+        nodeRes.writeEarlyHints({ link: links });
+      }
+    } catch {
+      // Ignore if client/transport does not accept 103 informational responses.
+    }
+  }
+
   nodeRes.statusCode = webRes.status;
   const setCookies =
     typeof webRes.headers.getSetCookie === "function" ? webRes.headers.getSetCookie() : [];

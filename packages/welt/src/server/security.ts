@@ -13,7 +13,9 @@ export class SecurityError extends Error {
 }
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const CONTROL_CHAR_RE = /[\r\n\0]/;
+// Reject all C0 control characters (except HTAB in general headers) and DEL.
+const HEADER_CONTROL_CHAR_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
+const STRICT_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 export function assertSafeHeaderName(name: string): void {
   if (!HEADER_NAME_RE.test(name)) {
@@ -26,12 +28,107 @@ export function assertSafeHeaderName(name: string): void {
 }
 
 export function assertSafeHeaderValue(value: string): void {
-  if (CONTROL_CHAR_RE.test(value)) {
+  if (HEADER_CONTROL_CHAR_RE.test(value)) {
     throw new SecurityError(
       "WELT_ERR_HEADER_INJECTION",
       400,
       "HTTP header value contains forbidden control characters.",
     );
+  }
+}
+
+export function assertSafeCookiePath(path: string): void {
+  if (
+    !path.startsWith("/") ||
+    STRICT_CONTROL_CHAR_RE.test(path) ||
+    path.includes(";") ||
+    path.includes("\\")
+  ) {
+    throw new SecurityError(
+      "WELT_ERR_HEADER_INJECTION",
+      400,
+      `Invalid cookie Path "${path}".`,
+    );
+  }
+}
+
+/**
+ * Extract the raw pathname from a request URL string before `new URL()` collapses dot segments.
+ */
+export function extractRawPathname(rawUrl: string): string {
+  const schemeIdx = rawUrl.indexOf("://");
+  let start = 0;
+  if (schemeIdx >= 0) {
+    const slashAfterHost = rawUrl.indexOf("/", schemeIdx + 3);
+    if (slashAfterHost < 0) return "/";
+    start = slashAfterHost;
+  }
+  let end = rawUrl.length;
+  const q = rawUrl.indexOf("?", start);
+  if (q >= 0 && q < end) end = q;
+  const h = rawUrl.indexOf("#", start);
+  if (h >= 0 && h < end) end = h;
+  return rawUrl.slice(start, end) || "/";
+}
+
+/**
+ * Reject double slashes, encoded slashes/backslashes/NULs, encoded/double-encoded dots,
+ * and raw dot-traversal segments in incoming HTTP request pathnames.
+ */
+export function assertSafeRequestPathname(rawPathname: string): void {
+  if (STRICT_CONTROL_CHAR_RE.test(rawPathname)) {
+    throw new SecurityError(
+      "WELT_ERR_BAD_PATH",
+      400,
+      "Request pathname contains forbidden control characters.",
+    );
+  }
+  if (rawPathname.includes("//")) {
+    throw new SecurityError(
+      "WELT_ERR_BAD_PATH",
+      400,
+      "Double slashes are not permitted in request paths.",
+    );
+  }
+  if (
+    rawPathname.includes("\\") ||
+    /(%2f|%5c|%00|%252e|%252f|%255c|%2500)/i.test(rawPathname)
+  ) {
+    throw new SecurityError(
+      "WELT_ERR_PATH_ESCAPE",
+      400,
+      "Encoded slashes, backslashes, NUL bytes, or double-encoded traversal sequences are forbidden.",
+    );
+  }
+
+  const rawSegments = rawPathname.split("/");
+  for (const rawSeg of rawSegments) {
+    if (!rawSeg) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawSeg);
+    } catch {
+      throw new SecurityError(
+        "WELT_ERR_PATH_ESCAPE",
+        400,
+        "Malformed percent-encoding in URL path.",
+      );
+    }
+    if (
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      decoded.includes("\0") ||
+      STRICT_CONTROL_CHAR_RE.test(decoded) ||
+      /(%2e|%2f|%5c|%00)/i.test(decoded)
+    ) {
+      throw new SecurityError(
+        "WELT_ERR_PATH_ESCAPE",
+        400,
+        "Path traversal or encoded path separators are forbidden.",
+      );
+    }
   }
 }
 
@@ -48,7 +145,7 @@ export function validateRedirectTarget(
   if (typeof rawTarget !== "string" || rawTarget.length === 0) {
     throw new SecurityError("WELT_ERR_OPEN_REDIRECT", 400, "Redirect target must be non-empty.");
   }
-  if (CONTROL_CHAR_RE.test(rawTarget)) {
+  if (STRICT_CONTROL_CHAR_RE.test(rawTarget)) {
     throw new SecurityError(
       "WELT_ERR_HEADER_INJECTION",
       400,
@@ -118,7 +215,12 @@ export function validateRedirectTarget(
   return resolved.pathname + resolved.search + resolved.hash;
 }
 
-export function verifyCsrfOrigin(request: Request): void {
+export interface CsrfCheckOptions {
+  /** Require at least one of Origin, Referer, or Sec-Fetch-Site when Cookie header is present. */
+  readonly requireOriginOnCookies?: boolean;
+}
+
+export function verifyCsrfOrigin(request: Request, options: CsrfCheckOptions = {}): void {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
 
@@ -157,18 +259,38 @@ export function verifyCsrfOrigin(request: Request): void {
           `Cross-origin ${method} request blocked (Referer origin mismatch).`,
         );
       }
+      return;
     } catch (err) {
       if (err instanceof SecurityError) throw err;
       throw new SecurityError("WELT_ERR_CSRF", 403, "Invalid Referer header on form submission.");
     }
   }
+
+  if (
+    options.requireOriginOnCookies &&
+    request.headers.has("cookie") &&
+    secFetchSite !== "same-origin"
+  ) {
+    throw new SecurityError(
+      "WELT_ERR_CSRF",
+      403,
+      `Authenticated ${method} request missing Origin, Referer, or Sec-Fetch-Site header.`,
+    );
+  }
 }
 
-export async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint8Array> {
+export async function readBoundedBody(
+  request: Request,
+  maxBytes: number,
+  bodyTimeoutMs = 10_000,
+): Promise<Uint8Array> {
   const declared = request.headers.get("content-length");
   if (declared !== null) {
     const parsed = Number(declared);
-    if (Number.isFinite(parsed) && parsed > maxBytes) {
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      throw new SecurityError("WELT_ERR_BAD_BODY", 400, "Invalid Content-Length header.");
+    }
+    if (parsed > maxBytes) {
       throw new SecurityError(
         "WELT_ERR_BODY_TOO_LARGE",
         413,
@@ -182,13 +304,50 @@ export async function readBoundedBody(request: Request, maxBytes: number): Promi
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  const deadline = bodyTimeoutMs > 0 ? Date.now() + bodyTimeoutMs : 0;
+
+  const readWithDeadline = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    if (deadline === 0) return reader.read();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return Promise.reject(
+        new SecurityError(
+          "WELT_ERR_BODY_TIMEOUT",
+          408,
+          `Request body timed out after ${bodyTimeoutMs} ms.`,
+        ),
+      );
+    }
+    return new Promise<ReadableStreamReadResult<Uint8Array>>((resolveRead, rejectRead) => {
+      const timer = setTimeout(() => {
+        rejectRead(
+          new SecurityError(
+            "WELT_ERR_BODY_TIMEOUT",
+            408,
+            `Request body timed out after ${bodyTimeoutMs} ms.`,
+          ),
+        );
+      }, remaining);
+      reader.read().then(
+        (res) => {
+          clearTimeout(timer);
+          resolveRead(res);
+        },
+        (err) => {
+          clearTimeout(timer);
+          rejectRead(err);
+        },
+      );
+    });
+  };
+
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readWithDeadline();
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         throw new SecurityError(
           "WELT_ERR_BODY_TOO_LARGE",
           413,
@@ -197,6 +356,11 @@ export async function readBoundedBody(request: Request, maxBytes: number): Promi
       }
       chunks.push(value);
     }
+  } catch (err) {
+    if (err instanceof SecurityError && err.code === "WELT_ERR_BODY_TIMEOUT") {
+      await reader.cancel().catch(() => undefined);
+    }
+    throw err;
   } finally {
     reader.releaseLock();
   }
@@ -210,40 +374,84 @@ export async function readBoundedBody(request: Request, maxBytes: number): Promi
   return out;
 }
 
-export function stripPrototypeKeys(value: unknown, depth = 0): unknown {
-  if (depth > 24 || value === null || typeof value !== "object") return value;
+export function stripPrototypeKeys(value: unknown, depth = 0, maxDepth = 32): unknown {
+  if (depth > maxDepth) {
+    throw new SecurityError(
+      "WELT_ERR_JSON_DEPTH",
+      400,
+      `JSON nesting depth exceeds maximum of ${maxDepth}.`,
+    );
+  }
+  if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
-    return value.map((item) => stripPrototypeKeys(item, depth + 1));
+    return value.map((item) => stripPrototypeKeys(item, depth + 1, maxDepth));
   }
   const src = value as Record<string, unknown>;
   const out = safeRecord<unknown>();
   for (const key of Object.keys(src)) {
     if (isForbiddenKey(key)) continue;
-    out[key] = stripPrototypeKeys(src[key], depth + 1);
+    out[key] = stripPrototypeKeys(src[key], depth + 1, maxDepth);
   }
   return out;
+}
+
+export interface ParseBodyOptions {
+  readonly bodyTimeoutMs?: number;
+  readonly requireKnownContentType?: boolean;
 }
 
 export async function parseBoundedBody(
   request: Request,
   maxBytes: number,
+  options: ParseBodyOptions = {},
 ): Promise<{
   readonly raw: Uint8Array;
   readonly formData: FormData | null;
   readonly json: unknown;
   readonly fields: Record<string, string | readonly string[]>;
 }> {
-  const raw = await readBoundedBody(request, maxBytes);
-  const ct = (request.headers.get("content-type") ?? "").toLowerCase();
+  const rawCt = (request.headers.get("content-type") ?? "").trim();
+  const ct = rawCt.toLowerCase();
+  const isJson = ct.includes("application/json");
+  const isUrlEncoded = ct.includes("application/x-www-form-urlencoded");
+  const isMultipart = ct.includes("multipart/form-data");
+  const requireKnown = options.requireKnownContentType ?? true;
+
+  if (requireKnown && rawCt && !isJson && !isUrlEncoded && !isMultipart) {
+    throw new SecurityError(
+      "WELT_ERR_UNSUPPORTED_MEDIA_TYPE",
+      415,
+      `Unsupported Content-Type "${rawCt.split(";")[0]?.trim() ?? rawCt}". Expected application/x-www-form-urlencoded, multipart/form-data, or application/json.`,
+    );
+  }
+
+  const raw = await readBoundedBody(request, maxBytes, options.bodyTimeoutMs ?? 10_000);
   const fields = safeRecord<string | string[]>();
 
-  if (ct.includes("application/json")) {
+  if (requireKnown && !rawCt && raw.byteLength > 0) {
+    throw new SecurityError(
+      "WELT_ERR_UNSUPPORTED_MEDIA_TYPE",
+      415,
+      "Missing Content-Type header on non-empty request body.",
+    );
+  }
+
+  if (isJson) {
     const text = new TextDecoder().decode(raw);
-    const parsed = text.trim() ? stripPrototypeKeys(JSON.parse(text)) : null;
+    if (!text.trim()) {
+      return { raw, formData: null, json: null, fields };
+    }
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(text);
+    } catch {
+      throw new SecurityError("WELT_ERR_BAD_JSON", 400, "Malformed JSON request body.");
+    }
+    const parsed = stripPrototypeKeys(decoded);
     return { raw, formData: null, json: parsed, fields };
   }
 
-  if (ct.includes("application/x-www-form-urlencoded")) {
+  if (isUrlEncoded) {
     const text = new TextDecoder().decode(raw);
     const sp = new URLSearchParams(text);
     const fd = new FormData();
@@ -258,14 +466,19 @@ export async function parseBoundedBody(
     return { raw, formData: fd, json: null, fields };
   }
 
-  if (ct.includes("multipart/form-data")) {
+  if (isMultipart) {
     // Reconstruct a synthetic Request with the already-bounded bytes so FormData parsing is strictly bounded.
-    const boundedReq = new Request(request.url, {
-      method: "POST",
-      headers: { "content-type": request.headers.get("content-type")! },
-      body: new Blob([raw as BlobPart]),
-    });
-    const rawFd = await boundedReq.formData();
+    let rawFd: FormData;
+    try {
+      const boundedReq = new Request(request.url, {
+        method: "POST",
+        headers: { "content-type": rawCt },
+        body: new Blob([raw as BlobPart]),
+      });
+      rawFd = await boundedReq.formData();
+    } catch {
+      throw new SecurityError("WELT_ERR_BAD_BODY", 400, "Malformed multipart/form-data body.");
+    }
     const safeFd = new FormData();
     for (const [k, v] of rawFd.entries()) {
       if (isForbiddenKey(k)) continue;

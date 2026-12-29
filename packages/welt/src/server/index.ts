@@ -5,6 +5,7 @@ export {
   type MiddlewareContext,
   type MiddlewareFunction,
   type ApiHandler,
+  type ApiContext,
   type ServerRouteModule,
   type RequestHandlerOptions,
 } from "./handler.js";
@@ -25,6 +26,20 @@ export {
 } from "./responses.js";
 
 export {
+  createCookieSession,
+  signCookieValue,
+  verifyCookieValue,
+  type CookieSession,
+  type CookieSessionOptions,
+} from "./session.js";
+
+export {
+  renderOgImage,
+  type OgImageCard,
+  type OgImageOptions,
+} from "./og.js";
+
+export {
   RevalidationCache,
   defaultCache,
   revalidateTag,
@@ -38,6 +53,9 @@ export {
   SecurityError,
   assertSafeHeaderName,
   assertSafeHeaderValue,
+  assertSafeCookiePath,
+  assertSafeRequestPathname,
+  extractRawPathname,
   validateRedirectTarget,
   verifyCsrfOrigin,
   readBoundedBody,
@@ -47,6 +65,8 @@ export {
   buildSecurityHeaders,
   type RedirectValidationOptions,
   type SecurityHeaderOptions,
+  type CsrfCheckOptions,
+  type ParseBodyOptions,
 } from "./security.js";
 
 export {

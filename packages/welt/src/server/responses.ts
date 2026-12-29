@@ -1,6 +1,7 @@
 import { isForbiddenKey, safeRecord } from "../router/core/safety.js";
 import {
   SecurityError,
+  assertSafeCookiePath,
   assertSafeHeaderName,
   assertSafeHeaderValue,
   validateRedirectTarget,
@@ -210,8 +211,10 @@ export class Cookies {
   set(name: string, value: string, options: CookieSetOptions = {}): void {
     assertSafeHeaderName(name);
     assertSafeHeaderValue(value);
+    const cookiePath = options.path ?? "/";
+    assertSafeCookiePath(cookiePath);
     const parts = [`${name}=${encodeURIComponent(value)}`];
-    parts.push(`Path=${options.path ?? "/"}`);
+    parts.push(`Path=${cookiePath}`);
     if (options.maxAge !== undefined) {
       parts.push(`Max-Age=${Math.floor(options.maxAge)}`);
     }

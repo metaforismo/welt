@@ -94,6 +94,61 @@ export function matchSegments(
   return { params, score: finalScore };
 }
 
+interface TrieNode {
+  statics: Map<string, TrieNode> | null;
+  params: Map<string, TrieNode> | null;
+  optionals: Map<string, TrieNode> | null;
+  rests: Array<{ readonly name: string; readonly optional: boolean; readonly route: RouteNode }> | null;
+  leaves: RouteNode[] | null;
+}
+
+function makeTrieNode(): TrieNode {
+  return {
+    statics: null,
+    params: null,
+    optionals: null,
+    rests: null,
+    leaves: null,
+  };
+}
+
+function insertRouteIntoTrie(root: TrieNode, route: RouteNode): void {
+  let cur = root;
+  for (const seg of route.segments) {
+    if (seg.kind === "static") {
+      if (!cur.statics) cur.statics = new Map();
+      let next = cur.statics.get(seg.value);
+      if (!next) {
+        next = makeTrieNode();
+        cur.statics.set(seg.value, next);
+      }
+      cur = next;
+    } else if (seg.kind === "param") {
+      if (!cur.params) cur.params = new Map();
+      let next = cur.params.get(seg.name);
+      if (!next) {
+        next = makeTrieNode();
+        cur.params.set(seg.name, next);
+      }
+      cur = next;
+    } else if (seg.kind === "optional") {
+      if (!cur.optionals) cur.optionals = new Map();
+      let next = cur.optionals.get(seg.name);
+      if (!next) {
+        next = makeTrieNode();
+        cur.optionals.set(seg.name, next);
+      }
+      cur = next;
+    } else {
+      if (!cur.rests) cur.rests = [];
+      cur.rests.push({ name: seg.name, optional: seg.optional, route });
+      return;
+    }
+  }
+  if (!cur.leaves) cur.leaves = [];
+  cur.leaves.push(route);
+}
+
 export interface CompiledMatcher {
   match(pathname: string): RouteMatch | null;
 }
@@ -102,81 +157,144 @@ export function createMatcher(
   routes: readonly RouteNode[],
   tree: Pick<RouteTree, "layouts" | "middlewares">,
 ): CompiledMatcher {
-  const indexRoutes: RouteNode[] = [];
-  const staticFirst = new Map<string, RouteNode[]>();
-  const dynamicFirst: RouteNode[] = [];
-
+  const root = makeTrieNode();
   for (const route of routes) {
-    const first = route.segments[0];
-    if (!first) {
-      indexRoutes.push(route);
-    } else if (first.kind === "static") {
-      let bucket = staticFirst.get(first.value);
-      if (!bucket) {
-        bucket = [];
-        staticFirst.set(first.value, bucket);
-      }
-      bucket.push(route);
-    } else {
-      dynamicFirst.push(route);
-    }
-  }
-
-  function resolveCandidates(urlParts: readonly string[]): readonly RouteNode[] {
-    if (urlParts.length === 0) {
-      return dynamicFirst.length === 0 ? indexRoutes : [...indexRoutes, ...dynamicFirst];
-    }
-    const bucket = staticFirst.get(urlParts[0]!);
-    if (!bucket) return dynamicFirst;
-    if (dynamicFirst.length === 0) return bucket;
-    return [...bucket, ...dynamicFirst];
+    insertRouteIntoTrie(root, route);
   }
 
   return {
     match(pathname: string): RouteMatch | null {
-      const urlParts = splitPathname(pathname);
-      if (urlParts === null) return null;
-      const normalized = urlParts.length === 0 ? "/" : "/" + urlParts.map(encodeURIComponent).join("/");
-      const candidates = resolveCandidates(urlParts);
+      const parsedParts = splitPathname(pathname);
+      if (parsedParts === null) return null;
+      const urlParts: readonly string[] = parsedParts;
+      const nUrl = urlParts.length;
+      const normalized = nUrl === 0 ? "/" : "/" + urlParts.map(encodeURIComponent).join("/");
 
-      let bestRoute: RouteNode | null = null;
-      let bestMatch: SegmentMatchResult | null = null;
+      const scores = new Array<number>(nUrl);
+      const bindings: Array<readonly [string, string | undefined]> = [];
 
-      for (const candidate of candidates) {
-        const result = matchSegments(candidate.segments, urlParts);
-        if (result === null) continue;
-        if (bestMatch === null || bestRoute === null) {
-          bestRoute = candidate;
-          bestMatch = result;
-          continue;
+      let best: {
+        route: RouteNode;
+        score: readonly number[];
+        bindings: Array<readonly [string, string | undefined]>;
+      } | null = null;
+      let seenOptional: Set<string> | null = null;
+
+      function consider(route: RouteNode, omitted: number): void {
+        let candidateScore: readonly number[];
+        let candidateBindings: Array<readonly [string, string | undefined]>;
+
+        if (route.segments.some((s) => s.kind === "optional")) {
+          if (!seenOptional) seenOptional = new Set();
+          if (seenOptional.has(route.id)) return;
+          seenOptional.add(route.id);
+          const exact = matchSegments(route.segments, urlParts);
+          if (!exact) return;
+          candidateScore = exact.score;
+          candidateBindings = Object.entries(exact.params);
+        } else {
+          candidateScore = [...scores, -omitted];
+          candidateBindings = bindings.slice();
         }
-        const cmp = compareScores(result.score, bestMatch.score);
-        if (cmp > 0 || (cmp === 0 && candidate.id < bestRoute.id)) {
-          bestRoute = candidate;
-          bestMatch = result;
+
+        if (best === null) {
+          best = { route, score: candidateScore, bindings: candidateBindings };
+          return;
+        }
+        const cmp = compareScores(candidateScore, best.score);
+        if (cmp > 0 || (cmp === 0 && route.id < best.route.id)) {
+          best = { route, score: candidateScore, bindings: candidateBindings };
         }
       }
 
-      if (bestRoute === null || bestMatch === null) return null;
+      function walk(node: TrieNode, ui: number, omitted: number): void {
+        if (ui === nUrl && node.leaves) {
+          for (const route of node.leaves) {
+            consider(route, omitted);
+          }
+        }
+
+        if (ui < nUrl && node.statics) {
+          const next = node.statics.get(urlParts[ui]!);
+          if (next) {
+            scores[ui] = SCORE_STATIC;
+            walk(next, ui + 1, omitted);
+          }
+        }
+
+        if (ui < nUrl && node.params) {
+          const part = urlParts[ui]!;
+          for (const [name, next] of node.params) {
+            scores[ui] = SCORE_PARAM;
+            bindings.push([name, part]);
+            walk(next, ui + 1, omitted);
+            bindings.pop();
+          }
+        }
+
+        if (node.optionals) {
+          for (const [name, next] of node.optionals) {
+            // 1. Greedy consume first when a URL segment is available.
+            if (ui < nUrl) {
+              scores[ui] = SCORE_OPTIONAL;
+              bindings.push([name, urlParts[ui]!]);
+              walk(next, ui + 1, omitted);
+              bindings.pop();
+            }
+            // 2. Optional skipped.
+            bindings.push([name, undefined]);
+            walk(next, ui, omitted + 1);
+            bindings.pop();
+          }
+        }
+
+        if (node.rests) {
+          const remaining = nUrl - ui;
+          for (const rest of node.rests) {
+            if (!rest.optional && remaining === 0) continue;
+            for (let k = ui; k < nUrl; k++) {
+              scores[k] = SCORE_REST;
+            }
+            const value = remaining > 0 ? urlParts.slice(ui).join("/") : undefined;
+            bindings.push([rest.name, value]);
+            consider(rest.route, remaining === 0 ? omitted + 1 : omitted);
+            bindings.pop();
+          }
+        }
+      }
+
+      walk(root, 0, 0);
+
+      if (best === null) return null;
+      const winning: {
+        route: RouteNode;
+        score: readonly number[];
+        bindings: Array<readonly [string, string | undefined]>;
+      } = best;
+
+      const finalRoute: RouteNode = winning.route;
+      const finalScore: readonly number[] = winning.score;
+      const params = safeRecord<string | undefined>();
+      for (const [k, v] of winning.bindings) params[k] = v;
 
       const layouts: RouteNode[] = [];
-      for (const id of bestRoute.layouts) {
+      for (const id of finalRoute.layouts) {
         const node = tree.layouts[id];
         if (node) layouts.push(node);
       }
       const middlewares: RouteNode[] = [];
-      for (const id of bestRoute.middlewares) {
+      for (const id of finalRoute.middlewares) {
         const node = tree.middlewares[id];
         if (node) middlewares.push(node);
       }
 
       return {
-        route: bestRoute,
+        route: finalRoute,
         pathname: normalized,
-        params: bestMatch.params,
+        params,
         layouts,
         middlewares,
-        score: bestMatch.score,
+        score: finalScore,
       };
     },
   };

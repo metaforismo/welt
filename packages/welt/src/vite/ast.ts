@@ -133,9 +133,53 @@ function collectPatternNames(pattern: AstNode | undefined, out: string[]): void 
   }
 }
 
+const TS_TYPE_ONLY_NODE_TYPES: ReadonlySet<string> = new Set([
+  "TSTypeAnnotation",
+  "TSTypeParameterInstantiation",
+  "TSTypeParameterDeclaration",
+  "TSTypeAliasDeclaration",
+  "TSInterfaceDeclaration",
+  "TSTypeReference",
+  "TSTypeQuery",
+  "TSDeclareFunction",
+  "TSModuleDeclaration",
+  "TSImportType",
+]);
+
+function walkRuntimeAst(
+  node: unknown,
+  visit: (n: AstNode, parent: AstNode | null) => void,
+  parent: AstNode | null = null,
+): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) walkRuntimeAst(item, visit, parent);
+    return;
+  }
+  const ast = node as AstNode;
+  if (typeof ast.type !== "string") return;
+  if (TS_TYPE_ONLY_NODE_TYPES.has(ast.type)) return;
+  visit(ast, parent);
+  for (const key of Object.keys(ast)) {
+    if (key === "type" || key === "start" || key === "end") continue;
+    if (
+      (ast.type === "TSAsExpression" ||
+        ast.type === "TSSatisfiesExpression" ||
+        ast.type === "TSTypeAssertion") &&
+      key === "typeAnnotation"
+    ) {
+      continue;
+    }
+    const child = ast[key];
+    if (child && typeof child === "object") {
+      walkRuntimeAst(child, visit, ast);
+    }
+  }
+}
+
 function collectReferencedIdentifiers(node: AstNode): Set<string> {
   const refs = new Set<string>();
-  walkAst(node, (n, parent) => {
+  walkRuntimeAst(node, (n, parent) => {
     if (n.type === "Identifier" && typeof n.name === "string") {
       // Skip non-computed property keys (`obj.foo`) and import specifier names.
       if (
@@ -163,6 +207,18 @@ function collectReferencedIdentifiers(node: AstNode): Set<string> {
     }
   });
   return refs;
+}
+
+function collectRuntimeImportNames(stmt: AstNode): string[] {
+  if (stmt.type !== "ImportDeclaration" || stmt.importKind === "type") return [];
+  const names: string[] = [];
+  const specifiers = (stmt.specifiers as AstNode[] | undefined) ?? [];
+  for (const s of specifiers) {
+    if (s.importKind === "type") continue;
+    const local = s.local as AstNode | undefined;
+    if (local && typeof local.name === "string") names.push(local.name);
+  }
+  return names;
 }
 
 function getExportedServerNames(stmt: AstNode): { readonly allServer: boolean; readonly names: string[] } {
@@ -265,8 +321,8 @@ export function stripServerExportsFromRoute(code: string, filename: string): Str
           }
           continue;
         }
-        const localNames = collectDeclaredNames(stmt);
-        const anyUsed = localNames.some((n) => liveRefs.has(n));
+        const runtimeNames = collectRuntimeImportNames(stmt);
+        const anyUsed = runtimeNames.some((n) => liveRefs.has(n));
         if (!anyUsed) {
           removeIndices.add(i);
           changed = true;
@@ -539,8 +595,99 @@ export function analyzeModuleStatic(
           });
         }
       }
+
+      if (tagName === "button" && parent?.type === "JSXElement") {
+        const hasAriaOrTitle = attrs.some((a) => {
+          if (a.type === "JSXSpreadAttribute") return true;
+          const n = (a.name as AstNode | undefined)?.name;
+          return n === "aria-label" || n === "aria-labelledby" || n === "title";
+        });
+        const children = (parent.children as AstNode[] | undefined) ?? [];
+        const hasReadableChild = children.some((c) => {
+          if (c.type === "JSXText" && typeof c.value === "string" && c.value.trim().length > 0) {
+            return true;
+          }
+          if (c.type === "JSXExpressionContainer" || c.type === "JSXElement") return true;
+          return false;
+        });
+        if (!hasAriaOrTitle && !hasReadableChild) {
+          diagnostics.push({
+            code: "WELT_WARN_A11Y_NAME",
+            severity: "warning",
+            line: loc.line,
+            column: loc.column,
+            message: "Button element has no visible text or aria-label.",
+            fix: 'Add visible button text or an aria-label="..." attribute.',
+          });
+        }
+      }
+
+      // Check literal inline style hex color contrast (WCAG AA 4.5:1).
+      const styleAttr = attrs.find(
+        (a) => a.type === "JSXAttribute" && (a.name as AstNode | undefined)?.name === "style",
+      );
+      const styleExpr = (styleAttr?.value as AstNode | undefined)?.expression as AstNode | undefined;
+      if (styleExpr?.type === "ObjectExpression" && Array.isArray(styleExpr.properties)) {
+        let fgHex: string | null = null;
+        let bgHex: string | null = null;
+        for (const prop of styleExpr.properties as AstNode[]) {
+          if (prop.type !== "Property") continue;
+          const keyName = (prop.key as AstNode | undefined)?.name;
+          const valNode = prop.value as AstNode | undefined;
+          if (valNode?.type !== "Literal" || typeof valNode.value !== "string") continue;
+          if (keyName === "color") fgHex = valNode.value;
+          if (keyName === "background" || keyName === "backgroundColor") bgHex = valNode.value;
+        }
+        if (fgHex && bgHex) {
+          const ratio = hexContrastRatio(fgHex, bgHex);
+          if (ratio !== null && ratio < 4.5) {
+            diagnostics.push({
+              code: "WELT_WARN_A11Y_CONTRAST",
+              severity: "warning",
+              line: loc.line,
+              column: loc.column,
+              message: `Low contrast ratio (${ratio.toFixed(2)}:1) between color "${fgHex}" and background "${bgHex}".`,
+              fix: "Adjust text or background color to meet at least 4.5:1 contrast.",
+            });
+          }
+        }
+      }
     }
   });
 
   return { hasClientFalse, imports, linkHrefs, diagnostics };
+}
+
+function parseHexRgb(raw: string): readonly [number, number, number] | null {
+  const s = raw.trim();
+  const m6 = /^#([0-9a-f]{6})$/i.exec(s);
+  if (m6) {
+    const n = parseInt(m6[1]!, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const m3 = /^#([0-9a-f]{3})$/i.exec(s);
+  if (m3) {
+    const h = m3[1]!;
+    return [parseInt(h[0]! + h[0]!, 16), parseInt(h[1]! + h[1]!, 16), parseInt(h[2]! + h[2]!, 16)];
+  }
+  return null;
+}
+
+function relativeLuminance(rgb: readonly [number, number, number]): number {
+  const linear = rgb.map((c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+}
+
+function hexContrastRatio(fg: string, bg: string): number | null {
+  const rgb1 = parseHexRgb(fg);
+  const rgb2 = parseHexRgb(bg);
+  if (!rgb1 || !rgb2) return null;
+  const l1 = relativeLuminance(rgb1);
+  const l2 = relativeLuminance(rgb2);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
 }

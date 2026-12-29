@@ -2,16 +2,18 @@ import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RenderMode } from "./router/core/types.js";
 
-export type AdapterName = "static" | "node" | "bun" | "vercel" | "cloudflare";
+export type AdapterName = "static" | "node" | "bun" | "deno" | "vercel" | "cloudflare" | "docker";
 
 export interface SecurityConfig {
   /** Allowed external redirect origins (same-origin is always allowed). */
   readonly allowedRedirectOrigins?: readonly string[];
   /** Maximum request body size in bytes. Defaults to 1 MiB. */
   readonly maxBodyBytes?: number;
+  /** Maximum time in milliseconds to receive a complete request body. Defaults to 10000 ms. */
+  readonly bodyTimeoutMs?: number;
   /** Maximum request URL length in characters. Defaults to 8192. */
   readonly maxUrlLength?: number;
-  /** Enable CSRF origin checks on non-GET page actions. Defaults to true. */
+  /** Enable CSRF origin checks on non-GET page actions and cross-site API requests. Defaults to true. */
   readonly csrfProtection?: boolean;
   /** Additional CSP directives merged into defaults. */
   readonly cspDirectives?: Readonly<Record<string, string>>;
@@ -49,6 +51,7 @@ export interface ResolvedWeltConfig {
 }
 
 export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
+export const DEFAULT_BODY_TIMEOUT_MS = 10_000;
 export const DEFAULT_MAX_URL_LENGTH = 8192;
 
 export function defineConfig(config: WeltConfig): WeltConfig {
@@ -75,6 +78,7 @@ export function resolveWeltConfig(root: string, user: WeltConfig = {}): Resolved
     security: {
       allowedRedirectOrigins: user.security?.allowedRedirectOrigins ?? [],
       maxBodyBytes: user.security?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+      bodyTimeoutMs: user.security?.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS,
       maxUrlLength: user.security?.maxUrlLength ?? DEFAULT_MAX_URL_LENGTH,
       csrfProtection: user.security?.csrfProtection ?? true,
       cspDirectives: user.security?.cspDirectives ?? {},

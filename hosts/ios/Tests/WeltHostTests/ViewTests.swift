@@ -245,3 +245,74 @@ final class ViewTests: XCTestCase {
     }
 }
 #endif
+
+#if canImport(UIKit)
+extension ViewTests {
+    func testAbortAndBytes() throws {
+        let (_, output) = try probeHTTP(headers:"Cache-Control: no-store",script:"""
+          const c = new AbortController(), signal = AbortSignal.any([c.signal]);
+          c.abort();
+          const log = [];
+          try { await fetch(url,{signal}); } catch(e) { log.push(e.name); }
+          try { signal.throwIfAborted(); } catch(e) { log.push(e === signal.reason); }
+          const r = await fetch(url,{method:"POST",body:new Uint8Array([65,66])});
+          const chunks = [];
+          for await (const bytes of r.body) chunks.push(...bytes);
+          log.push(String.fromCharCode(...chunks));
+          for (const method of ["text","json","arrayBuffer"]) {
+            try { await r[method](); } catch(e) { log.push(e.name); }
+          }
+          const form = new FormData();
+          form.append("file",new Blob(["hello"]),"file.txt");
+          const blob = await (await fetch(url,{method:"POST",body:form})).blob();
+          log.push((await blob.text()).includes("file.txt"));
+          console.log(log.join("|"));
+          """)
+        XCTAssertEqual(output,"AbortError|true|1-false-2-AB|TypeError|TypeError|TypeError|true")
+    }
+
+    func testStreamAndTimeout() throws {
+        let config = NWParameters.tcp
+        config.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:.any)
+        let listener = try NWListener(using:config)
+        let ready = expectation(description:"ready")
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        var requests = 0
+        listener.newConnectionHandler = { connection in
+            connection.start(queue:.main)
+            connection.receive(minimumIncompleteLength:1,maximumLength:8192) { data,_,_,_ in
+                guard data != nil else { return }
+                requests += 1
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/x-ndjson\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 13\r\n\r\nPending\n"
+                connection.send(content:Data(head.utf8),completion:.contentProcessed { _ in
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.2) {
+                        connection.send(content:Data("value".utf8),completion:.contentProcessed { _ in connection.cancel() })
+                    }
+                })
+            }
+        }
+        listener.start(queue:.main)
+        defer { listener.cancel() }
+        wait(for:[ready],timeout:5)
+        let port = try XCTUnwrap(listener.port)
+        let engine = WeltJSEngine(), probe = Probe()
+        engine.delegate = probe
+        engine.start()
+        defer { engine.stop() }
+        engine.evaluate(script:"""
+          (async()=>{
+            const url = "http://127.0.0.1:\(port)/";
+            const r = await fetch(url), reader = r.body.getReader(), d = new TextDecoder();
+            const first = d.decode((await reader.read()).value).trim(), start = Date.now();
+            const second = d.decode((await reader.read()).value);
+            const delay = Date.now()-start;
+            try { await (await fetch(url,{signal:AbortSignal.timeout(80)})).text(); }
+            catch(e) { console.log([first,second,delay>100,e.name].join("|")); }
+          })().catch(e=>console.log(String(e)));
+          """)
+        wait(for:[probe.done],timeout:5)
+        XCTAssertEqual(probe.output,"Pending|value|true|TimeoutError")
+        XCTAssertEqual(requests,2)
+    }
+}
+#endif

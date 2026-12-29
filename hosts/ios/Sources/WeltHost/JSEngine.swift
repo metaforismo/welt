@@ -36,13 +36,12 @@ public final class WeltJSEngine: NSObject {
     public weak var delegate: WeltJSEngineDelegate?
     public let isDevelopment: Bool
 
-    private static let appSession: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpCookieStorage = .shared
-        return URLSession(configuration: config)
-    }()
+    private lazy var fetch = WeltFetch(engine:self)
+    func receiveFetch(_ id: Int, _ kind: String, _ value: Any) {
+        performOnJSThread { [weak self] in
+            self?.context?.objectForKeyedSubscript("__weltReceiveFetch")?.call(withArguments:[id,kind,value])
+        }
+    }
 
     private var thread: Thread?
     private var runLoop: CFRunLoop?
@@ -83,6 +82,7 @@ public final class WeltJSEngine: NSObject {
                 timer.invalidate()
             }
             self.timers.removeAll()
+            self.fetch.stop()
             self.sqliteRegistry.closeAll()
             self.context = nil
             self.vm = nil
@@ -380,67 +380,12 @@ public final class WeltJSEngine: NSObject {
         ctx.setObject(deviceUnsubBlock, forKeyedSubscript: "__weltDeviceUnsubscribe" as NSString)
 
         // Native fetch backed by URLSession
-        let fetchBlock: @convention(block) (String, String, [String: String], JSValue, JSValue, JSValue) -> Void = {
-            [weak self] urlStr, method, headers, body, resolveFn, rejectFn in
-            guard let self else { return }
-            let managedResolve = JSManagedValue(value: resolveFn)
-            let managedReject = JSManagedValue(value: rejectFn)
-            self.vm?.addManagedReference(managedResolve, withOwner: self)
-            self.vm?.addManagedReference(managedReject, withOwner: self)
-
-            func finish(_ isOk: Bool, _ payload: Any) {
-                self.performOnJSThread { [weak self] in
-                    guard let self else { return }
-                    if isOk {
-                        managedResolve?.value?.call(withArguments: [payload])
-                    } else {
-                        managedReject?.value?.call(withArguments: [payload])
-                    }
-                    self.vm?.removeManagedReference(managedResolve, withOwner: self)
-                    self.vm?.removeManagedReference(managedReject, withOwner: self)
-                }
-            }
-
-            guard let url = URL(string: urlStr) else {
-                finish(false, "Invalid URL: \(urlStr)")
-                return
-            }
-            var req = URLRequest(url: url)
-            req.httpMethod = method
-            for (k, v) in headers {
-                req.setValue(v, forHTTPHeaderField: k)
-            }
-            if !body.isNull && !body.isUndefined && method.uppercased() != "GET" && method.uppercased() != "HEAD" {
-                req.httpBody = body.toString()?.data(using: .utf8)
-            }
-            let session = req.value(forHTTPHeaderField: "x-welt-app") == nil ? URLSession.shared : Self.appSession
-            session.dataTask(with: req) { data, response, error in
-                if let error {
-                    finish(false, error.localizedDescription)
-                    return
-                }
-                let http = response as? HTTPURLResponse
-                let status = http?.statusCode ?? 200
-                var respHeaders: [String: String] = [:]
-                if let fields = http?.allHeaderFields {
-                    for (k, v) in fields {
-                        let name = String(describing: k).lowercased()
-                        respHeaders[name] = name == "set-cookie" || name == "set-cookie2" ? "" : String(describing: v)
-                    }
-                }
-                let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                let b64 = data?.base64EncodedString() ?? ""
-                finish(true, [
-                    "status": status,
-                    "ok": status >= 200 && status < 300,
-                    "statusText": HTTPURLResponse.localizedString(forStatusCode: status),
-                    "headers": respHeaders,
-                    "bodyText": text,
-                    "bodyBase64": b64,
-                ] as [String: Any])
-            }.resume()
+        let fetchBlock: @convention(block) (Int, String, String, [String:String], String) -> Void = {
+            [weak self] id,url,method,headers,body in self?.fetch.start(id,url,method,headers,body)
         }
+        let consume: @convention(block) (Int,Int) -> Void = { [weak self] id,count in self?.fetch.consume(id,count) }
         ctx.setObject(fetchBlock, forKeyedSubscript: "__weltFetchNative" as NSString)
+        ctx.setObject(consume, forKeyedSubscript: "__weltConsume" as NSString)
 
         // Report JS errors explicitly (e.g. from React ErrorBoundary or unhandled promise rejection)
         let reportErrBlock: @convention(block) (String, String, Int, Int, String) -> Void = { [weak self] msg, file, line, col, stack in
@@ -610,44 +555,6 @@ public final class WeltJSEngine: NSObject {
           if (typeof g.queueMicrotask !== 'function') {
             g.queueMicrotask = function(cb) { Promise.resolve().then(cb); };
           }
-          g.fetch = function(input, init) {
-            var url = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
-            var opts = init || {};
-            var method = (opts.method || 'GET').toUpperCase();
-            var headers = {};
-            if (opts.headers && typeof opts.headers === 'object') {
-              Object.keys(opts.headers).forEach(function(k) { headers[k] = String(opts.headers[k]); });
-            }
-            if (opts.body != null && (method === 'GET' || method === 'HEAD')) {
-              return Promise.reject(new TypeError('Request with GET/HEAD method cannot have body.'));
-            }
-            var body = opts.body != null ? String(opts.body) : null;
-            return new Promise(function(resolve, reject) {
-              __weltFetchNative(url, method, headers, body, function(raw) {
-                resolve({
-                  ok: !!raw.ok,
-                  status: raw.status,
-                  statusText: raw.statusText || '',
-                  headers: {
-                    get: function(name) { return raw.headers[String(name).toLowerCase()] || null; },
-                    has: function(name) { return String(name).toLowerCase() in raw.headers; }
-                  },
-                  text: function() { return Promise.resolve(raw.bodyText); },
-                  json: function() { return Promise.resolve().then(function() { return JSON.parse(raw.bodyText); }); },
-                  arrayBuffer: function() {
-                    return Promise.resolve().then(function() {
-                      var bin = atob(raw.bodyBase64 || '');
-                      var out = new Uint8Array(bin.length);
-                      for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-                      return out.buffer;
-                    });
-                  }
-                });
-              }, function(errMsg) {
-                reject(new Error(String(errMsg)));
-              });
-            });
-          };
           if (typeof g.process === 'undefined') {
             g.process = { env: { NODE_ENV: g.__DEV__ ? 'development' : 'production' } };
           }
@@ -662,11 +569,21 @@ public final class WeltJSEngine: NSObject {
           }
           if (typeof g.TextDecoder === 'undefined') {
             g.TextDecoder = function() {};
-            g.TextDecoder.prototype.decode = function(input) {
-              if (!input) return '';
+            g.TextDecoder.prototype.decode = function(input,options) {
+              input = input || new Uint8Array();
               var bytes = input instanceof Uint8Array ? input : new Uint8Array(input.buffer || input, input.byteOffset || 0, input.byteLength || 0);
-              var s = '';
+              var s = this.tail || '';
+              this.tail = '';
               for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+              if (options && options.stream && s.length) {
+                var j = s.length-1;
+                while (j > 0 && (s.charCodeAt(j)&192) === 128) j--;
+                var ch = s.charCodeAt(j);
+                if (s.length-j < (ch>=240 ? 4 : ch>=224 ? 3 : ch>=192 ? 2 : 1)) {
+                  this.tail = s.slice(j);
+                  s = s.slice(0,j);
+                }
+              }
               return decodeURIComponent(escape(s));
             };
           }
@@ -809,7 +726,7 @@ public final class WeltJSEngine: NSObject {
           };
         })(globalThis);
         """
-        ctx.evaluateScript(bootstrap, withSourceURL: URL(string: "welt-bootstrap.js"))
+        ctx.evaluateScript(bootstrap + "\n" + Self.fetchScript, withSourceURL: URL(string: "welt-bootstrap.js"))
     }
 
     public static func parseJSException(_ ex: JSValue, fallbackFile: String) -> WeltJSError {

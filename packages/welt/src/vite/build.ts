@@ -144,15 +144,21 @@ export async function buildProject(
     zeroJsRouteIds: new Set(),
   };
 
-  const builder = await createBuilder({
-    configFile: false,
-    root: absRoot,
-    logLevel: "error",
-    plugins: createWeltPlugins(config, state, { command: "build" }),
-  });
+  const prevNodeEnv = process.env.NODE_ENV;
+  try {
+    const builder = await createBuilder({
+      configFile: false,
+      root: absRoot,
+      logLevel: "error",
+      plugins: createWeltPlugins(config, state, { command: "build" }),
+    });
 
-  await builder.build(builder.environments.client!);
-  await builder.build(builder.environments.ssr!);
+    await builder.build(builder.environments.client!);
+    await builder.build(builder.environments.ssr!);
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  }
 
   // Copy public/ assets into client output.
   copyDirRecursive(resolve(absRoot, config.publicDir), clientOutDir);

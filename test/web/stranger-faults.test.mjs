@@ -436,6 +436,15 @@ test("stranger fault: middleware cookies/headers + redirect on _welt_data=1 + ne
   const robRes = await handler(new Request("https://shop.example/robots.txt"));
   assert.equal(robRes.status, 200);
   assert.match(await robRes.text(), /Sitemap:/);
+
+  // 5. Private helper folders prefixed with `_` (e.g. app/_lib/i18n.ts) are ignored by route discovery!
+  const treeWithLib = compileFromFiles([
+    { relativePath: "index.tsx", file: "app/index.tsx" },
+    { relativePath: "_lib/i18n.ts", file: "app/_lib/i18n.ts" },
+    { relativePath: "[lang]/_components/Card.tsx", file: "app/[lang]/_components/Card.tsx" },
+  ]);
+  assert.equal(treeWithLib.routes.length, 1);
+  assert.equal(treeWithLib.routes[0].fullPattern, "/");
 });
 
 test("stranger fault: mixed `import { type X, serverFn }` from *.server.ts builds without WELT_ERR_SERVER_LEAK", async () => {

@@ -177,6 +177,7 @@ window.$RefreshSig$ = () => (t) => t;
 
   viteServer = await createServer({
     configFile: false,
+    mode: "development",
     root: absRoot,
     logLevel: "error",
     server: {

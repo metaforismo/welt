@@ -82,7 +82,9 @@ export default function ZeroPage() {
     );
 
     const cfg = resolveWeltConfig(dir, { web: { adapter: "node", skewProtection: true } });
+    const envBefore = process.env.NODE_ENV;
     const res1 = await buildProject(cfg);
+    assert.equal(process.env.NODE_ENV, envBefore, "buildProject must not mutate host process.env.NODE_ENV");
 
     assert.ok(res1.manifest.buildId.length >= 8);
     assert.ok(res1.manifest.clientEntryScripts.length >= 1);

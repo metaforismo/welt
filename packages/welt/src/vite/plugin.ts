@@ -188,6 +188,9 @@ export function createWeltPlugins(
         },
         environments: {
           client: {
+            define: isDev
+              ? { "process.env.NODE_ENV": JSON.stringify("development") }
+              : undefined,
             optimizeDeps: {
               exclude: ["welt", "welt/client", "welt/router/core"],
               include: [

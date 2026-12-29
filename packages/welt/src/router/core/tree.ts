@@ -118,6 +118,8 @@ export function compileFromFiles(
     if (!ROUTE_EXT_RE.test(rel) || IGNORED_FILE_RE.test(rel)) continue;
     const parts = rel.split("/");
     const filename = parts.pop()!;
+    // Ignore helper folders whose name starts with `_` (e.g. app/_lib/db.ts, app/_components/Card.tsx).
+    if (parts.some((seg) => seg.startsWith("_"))) continue;
     const relDir = parts.join("/");
     // Ensure all ancestor directories exist in the map so boundaries inherit reliably.
     for (let i = 0; i <= parts.length; i++) {

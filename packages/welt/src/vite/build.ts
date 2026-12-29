@@ -97,6 +97,47 @@ function routePathToHtmlFile(clientOutDir: string, pathname: string): string {
   return join(clientOutDir, clean, "index.html");
 }
 
+export async function staticAddresses(route: RouteTree["routes"][number], mod?: ServerRouteModule) {
+  const hasRequiredDynamic = route.segments.some(
+    (s) => s.kind === "param" || (s.kind === "rest" && !s.optional),
+  );
+
+  const pathsToRender: string[] = [];
+  if (!hasRequiredDynamic) {
+    const parts = route.segments
+      .filter((s): s is { kind: "static"; value: string } => s.kind === "static")
+      .map((s) => encodeURIComponent(s.value));
+    pathsToRender.push(parts.length === 0 ? "/" : "/" + parts.join("/"));
+  } else if (typeof mod?.generateStaticParams === "function") {
+    const paramSets = await mod.generateStaticParams();
+    for (const params of paramSets) {
+      const parts: string[] = [];
+      let ok = true;
+      for (const seg of route.segments) {
+        if (seg.kind === "static") parts.push(encodeURIComponent(seg.value));
+        else {
+          const val = params[seg.name];
+          if (!val && seg.kind === "param") {
+            ok = false;
+            break;
+          }
+          if (val) {
+            if (seg.kind === "rest") {
+              for (const piece of val.split("/").filter(Boolean)) {
+                parts.push(encodeURIComponent(piece));
+              }
+            } else {
+              parts.push(encodeURIComponent(val));
+            }
+          }
+        }
+      }
+      if (ok) pathsToRender.push(parts.length === 0 ? "/" : "/" + parts.join("/"));
+    }
+  }
+  return pathsToRender;
+}
+
 function validateZeroJsRoutesUpfront(absRoot: string, tree: RouteTree): void {
   for (const route of tree.routes) {
     const abs = resolve(absRoot, route.file);
@@ -225,43 +266,7 @@ export async function buildProject(
   for (const route of tree.routes) {
     if (route.mode !== "static") continue;
     const mod = serverEntryMod.modules[route.id];
-    const hasRequiredDynamic = route.segments.some(
-      (s) => s.kind === "param" || (s.kind === "rest" && !s.optional),
-    );
-
-    const pathsToRender: string[] = [];
-    if (!hasRequiredDynamic) {
-      const parts = route.segments
-        .filter((s): s is { kind: "static"; value: string } => s.kind === "static")
-        .map((s) => encodeURIComponent(s.value));
-      pathsToRender.push(parts.length === 0 ? "/" : "/" + parts.join("/"));
-    } else if (typeof mod?.generateStaticParams === "function") {
-      const paramSets = await mod.generateStaticParams();
-      for (const params of paramSets) {
-        const parts: string[] = [];
-        let ok = true;
-        for (const seg of route.segments) {
-          if (seg.kind === "static") parts.push(encodeURIComponent(seg.value));
-          else {
-            const val = params[seg.name];
-            if (!val && seg.kind === "param") {
-              ok = false;
-              break;
-            }
-            if (val) {
-              if (seg.kind === "rest") {
-                for (const piece of val.split("/").filter(Boolean)) {
-                  parts.push(encodeURIComponent(piece));
-                }
-              } else {
-                parts.push(encodeURIComponent(val));
-              }
-            }
-          }
-        }
-        if (ok) pathsToRender.push(parts.length === 0 ? "/" : "/" + parts.join("/"));
-      }
-    }
+    const pathsToRender = await staticAddresses(route, mod);
 
     for (const pathname of pathsToRender) {
       const req = new Request(`${config.web.siteUrl.replace(/\/+$/, "")}${pathname}`);

@@ -2,9 +2,34 @@ import { createClientDeferredRegistry, hydrateDeferredValues } from "../runtime/
 
 import { encodeFields, type Fields } from "./html.js";
 type Values = Record<string, unknown>;
-type Options = { server: string; buildId?: string; fetch?: typeof fetch; onExternal?: (to: string) => void };
+export async function plainValues(values: Values): Promise<Values> {
+  async function unwrap(value: unknown): Promise<unknown> {
+    value = await value;
+    if (Array.isArray(value)) return Promise.all(value.map(unwrap));
+    if (value && typeof value === "object")
+      return Object.fromEntries(
+        await Promise.all(Object.entries(value).map(async ([k, v]) => [k, await unwrap(v)])),
+      );
+    return value;
+  }
+  return (await unwrap(values)) as Values;
+}
 
-export function createPhoneData({ server, buildId, fetch = globalThis.fetch, onExternal }: Options) {
+type Options = {
+  staticAnswers?: Record<string, () => Promise<Values>>;
+  server: string;
+  buildId?: string;
+  fetch?: typeof fetch;
+  onExternal?: (to: string) => void;
+};
+
+export function createPhoneData({
+  staticAnswers,
+  server,
+  buildId,
+  fetch = globalThis.fetch,
+  onExternal,
+}: Options) {
   const headers = { "x-welt-app": buildId || "welt" };
   async function send(address: string, init: RequestInit) {
     try {
@@ -13,7 +38,7 @@ export function createPhoneData({ server, buildId, fetch = globalThis.fetch, onE
       throw Error("The server could not be reached.");
     }
   }
-  async function load(address: string, signal?: AbortSignal): Promise<Values> {
+  async function request(address: string, signal?: AbortSignal): Promise<Values> {
     const response = await send(address + (address.includes("?") ? "&" : "?") + "_welt_data=1", {
       method: "GET",
       signal,
@@ -84,6 +109,22 @@ export function createPhoneData({ server, buildId, fetch = globalThis.fetch, onE
     }
     if (!initial || pending.size) throw invalid;
     return initial;
+  }
+  async function load(address: string, signal?: AbortSignal, update?: (values: Values) => void) {
+    const builtin = staticAnswers?.[address];
+    if (builtin) {
+      const initial = await builtin();
+      if (server)
+        void request(address, signal)
+          .then(plainValues)
+          .then((next) => {
+            if (JSON.stringify(next) !== JSON.stringify(initial)) update?.(next);
+          })
+          .catch(() => {});
+      return initial;
+    }
+    if (!server) throw { [Symbol.for("welt.notFound")]: true };
+    return request(address, signal);
   }
   async function submit(address: string, fields: Fields) {
     if (!/^\/(?!\/)/.test(address) || address.includes("\\")) throw Error("Invalid form address.");

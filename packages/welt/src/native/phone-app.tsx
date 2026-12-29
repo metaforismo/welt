@@ -84,20 +84,18 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
     let record = records.get(key);
     if (!record) {
       const controller = typeof AbortController !== "undefined" ? new AbortController() : undefined;
-      const promise = client().then((c) => c.load(addressOf(entry), controller?.signal));
+      const update = (values: Values) => {
+        if (records.get(key) === record) {
+          saved.set(key, values);
+          if (!background || active === key) publish(values);
+        }
+      };
+      const promise = client().then((c) => c.load(addressOf(entry), controller?.signal, update));
       record = { controller, promise, background };
       records.set(key, record);
-      promise.then(
-        (values) => {
-          if (records.get(key) === record) {
-            saved.set(key, values);
-            if (!background || active === key) publish(values);
-          }
-        },
-        () => {
-          if (records.get(key) === record) drop(key);
-        },
-      );
+      promise.then(update, () => {
+        if (records.get(key) === record) drop(key);
+      });
     }
     return record.promise.then((map) => map[route.id]);
   }
@@ -728,9 +726,7 @@ function Navigation({
 
 export function PhoneApp(props: AppProps) {
   const [values, publish] = useState<Values>({});
-  const [remote] = useState(() =>
-    props.phone?.server && !props.loadData ? remoteData(props, publish) : undefined,
-  );
+  const [remote] = useState(() => (props.dataModule && !props.loadData ? remoteData(props, publish) : undefined));
   const app = { ...props.phone, ...props, remote };
   const initial = useMemo(() => createPhoneRouter(app.tree, app.address, app), [app.tree, app.address]);
   const router = initial;

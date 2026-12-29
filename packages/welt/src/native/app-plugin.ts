@@ -15,12 +15,15 @@ const renderer = fileURLToPath(new URL("./renderer.js", import.meta.url));
 const jsx = "\0virtual:welt/phone-jsx";
 
 export function phoneAppPlugin(root: string, node = false, release = false): Plugin {
+  const staticPrefix = "virtual:welt/phone-static/";
+  const answers = new Map<string, string>();
   const files = new Set<string>();
   const base = realpathSync(root);
   return {
     name: "welt:phone-app",
     enforce: "pre",
     resolveId(id, importer) {
+      if (answers.has(id)) return "\0" + id;
       if (id === PHONE_APP || id === resolve(base, PHONE_APP)) return resolvedApp;
       if (id === "welt") return runtime;
       if (importer?.startsWith(base + "/") && /^react\/jsx(-dev)?-runtime$/.test(id)) return jsx;
@@ -32,6 +35,7 @@ export function phoneAppPlugin(root: string, node = false, release = false): Plu
       return platformImport(id, importer, "ios");
     },
     async load(id) {
+      if (id.startsWith("\0" + staticPrefix)) return answers.get(id.slice(1));
       if (id === jsx)
         return `export { Fragment } from "react";
         export { phoneElement as jsx, phoneElement as jsxs, phoneElement as jsxDEV } from ${JSON.stringify(runtime)};`;
@@ -59,7 +63,20 @@ export function phoneAppPlugin(root: string, node = false, release = false): Plu
             "phone.server requires HTTPS in release builds. Development HTTP is limited to local servers.",
           );
         settings.server = url.href.replace(/\/$/, "");
+      }
+      const builtins: string[] = [];
+      const hasStatic = release && web.routes.some((r) => r.mode === "static");
+      if (hasStatic) {
+        const { collectStatic } = await import("./phone-static.js");
+        for (const [path, answer] of await collectStatic({ root: base })) {
+          const id = staticPrefix + answers.size;
+          answers.set(id, "export default JSON.parse(" + JSON.stringify(JSON.stringify(answer)) + ");");
+          builtins.push(JSON.stringify(path) + ":()=>import(" + JSON.stringify(id) + ").then(m=>m.default)");
+        }
+      }
+      if (settings.server || hasStatic) {
         for (const route of Object.values(web.byId)) {
+          if (!settings.server && route.kind !== "layout" && route.mode !== "static") continue;
           if (route.kind !== "layout" && (route.mode === "client" || !["page", "sheet"].includes(route.kind)))
             continue;
           const file = resolve(base, route.file);
@@ -88,10 +105,22 @@ export function phoneAppPlugin(root: string, node = false, release = false): Plu
         files.add(resolve(base, node.file));
         return JSON.stringify(node.id) + ": () => import(" + JSON.stringify("/" + node.file) + ")";
       });
+      const dataImport =
+        "import(" + JSON.stringify(fileURLToPath(new URL("./phone-data.js", import.meta.url))) + ")";
+      const dataModule =
+        builtins.length || (hasStatic && loadersById.length)
+          ? "()=>" +
+            dataImport +
+            ".then(m=>({createPhoneData:opts=>m.createPhoneData({...opts,staticAnswers:{" +
+            builtins.join(",") +
+            "}})}))"
+          : settings.server
+            ? "()=>" + dataImport
+            : "undefined";
       return `export const tree = ${JSON.stringify(tree)};
         export const phone = ${JSON.stringify(settings)};
         export const loaderIds = ${JSON.stringify(loadersById)};
-        export const dataModule = ${settings.server ? "()=>import(" + JSON.stringify(fileURLToPath(new URL("./phone-data.js", import.meta.url))) + ")" : "undefined"};
+        export const dataModule = ${dataModule};
         export const modules = {${loaders.join(",\n")}};
         export const webOnly = ${JSON.stringify(webOnly)};
         import { PhoneApp } from ${JSON.stringify(runtime)};

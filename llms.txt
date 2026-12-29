@@ -1,63 +1,59 @@
 # Welt
 
-> One React 19 + Vite 8 project that builds a website and a phone app. Peers: `react` 19, `react-dom` 19, `vite` 8. Zero other runtime dependencies.
+> One React 19 + Vite 8 project that builds a website and a phone app. Peers: `react` 19, `react-dom` 19, `vite` 8. Optional phone peer: `react-reconciler`. Zero other runtime dependencies.
 
-## CLI Commands (all accept `--json`, exit 0 ok / 1 error / 2 usage)
+## CLI Commands (`--json`, exit `0` ok / `1` error / `2` usage)
 
-- `welt create <dir> [--template blank|tabs] [--json]`
-- `welt dev [--root dir] [--port 3000] [--host 127.0.0.1] [--json]`
+- `welt create <dir> [--template blank|tabs|full] [--json]`
+- `welt dev [--root dir] [--port 3000] [--host 127.0.0.1] [--json]` (writes `0600` `.welt/dev.json` live dev door)
 - `welt build [--root dir] [--adapter static|node|bun|deno|vercel|cloudflare|docker] [--json]`
 - `welt start [--root dir] [--port 3000] [--host 127.0.0.1] [--json]`
 - `welt types [--root dir] [--json]`
 - `welt check [--root dir] [--no-types] [--json]`
-- `welt test [files...] [--root dir] [--json]`
+- `welt test [files...] [--target web|phone|all] [--url u] [--workers n] [--watch] [--junit [f]] [--filter s] [--json]`
+- `welt verify [--url u] [--routes r] [--profiles p] [--json]` (9 profiles, 8 rules, source `file:line` + fix)
+- `welt describe <route> [--viewport WxH] [--color-scheme light|dark] [--json]` (<400 tokens)
+- `welt shot <route> [--out f.png] [--full-page] [--viewport WxH] [--color-scheme light|dark] [--json]`
+- `welt drive <start|open|tap|type|choose|scroll|back|describe|shot|state|styles|stop> [args...] [--socket p] [--json]` (`0600` UNIX socket)
+- `welt mcp [--url u] [--viewport WxH] [--root dir]` (stdio JSON-RPC, 9 tools, <1,500 tokens, `[UNTRUSTED PAGE DATA]` framing)
+- `welt run ios`
 
-## File Routing (`app/` or `routes.ts`, never both)
+## Routing (`app/` or `routes.ts`, never both)
 
-- `index.tsx` -> `/`
-- `[slug].tsx` -> required param; `[[page]].tsx` -> optional param; `[...path].tsx` -> rest param
-- `(group)/` -> layout group omitted from URL
-- `settings.sheet.tsx` -> modal dialog sheet with its own URL
-- Mode suffixes (file or folder): `+static`, `+server`, `+client`, `+api`
-- Special files: `_layout.tsx` (`<Slot />`), `_middleware.ts`, `+error.tsx`, `+not-found.tsx`, `+loading.tsx`
-- Helper files prefixed with `_` (e.g. `app/_lib/db.server.ts`) are ignored by route discovery.
+- `index.tsx` -> `/`, `[slug].tsx` -> param, `[[page]].tsx` -> optional, `[...path].tsx` -> rest, `(group)/` -> layout group, `x.sheet.tsx` -> modal sheet
+- Mode suffixes: `+static`, `+server`, `+client`, `+api`
+- Boundaries: `_layout.tsx` (`<Slot />`), `_middleware.ts`, `+error.tsx`, `+not-found.tsx`, `+loading.tsx`; `_` helpers ignored
 
-## Route Module Exports
+## Route Exports
 
-- `default`: React component
-- `loader(ctx)`: server data loader (`ctx`: `request`, `url`, `params`, `search`, `cookies`, `headers`, `context`, `signal`, `tags(...)`, `env`). Stripped from client bundles.
-- `action(ctx)`: handles POST/PUT/PATCH/DELETE (`ctx` adds `fields`, `formData`, `json`). Works without JS (303 PRG or SSR re-render) and with JS. Stripped from client bundles.
-- `meta`: `MetaDescriptor[]` or `({ data, leafData, params, location }) => MetaDescriptor[]`. Supports `{ title }`, `{ name, content }`, `{ property, content }`, `{ tagName: "link", ... }`, `{ tagName: "html", lang, dir, "data-theme" }`, `{ tagName: "style", content }`, `{ tagName: "script", content }` (auto-nonced with CSP nonce on interactive pages, omitted on `client = false`).
-- `client = false`: zero-JS static page (0 `<script>` tags; build fails with `WELT_ERR_ZERO_JS` if hooks or event handlers are used).
-- `revalidate = 60`, `tags = ["..."]`: time and tag revalidation with ETag/304. Requests with `Cookie` or `Authorization` bypass public cache; responses with `Set-Cookie` are never cached publicly.
-- `generateStaticParams()`: returns param objects for static pre-rendering and `/sitemap.xml`.
-- `paramsSchema`, `searchSchema`, `bodySchema` (`+api.ts`): Standard Schema v1 validators.
-- `sitemap = false | { priority, changefreq, lastmod }`
-- `+api.ts`: exports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS` receiving `{ request, url, params, search, body, headers, cookies, context, env }`.
-- `_middleware.ts`: exports `middleware(ctx, next)` receiving `{ request, url, params, headers, cookies, context, env }`; may return or throw `redirect()` / `notFound()`.
+- `default`, `loader(ctx)`, `action(ctx)` (stripped from client), `meta`, `client = false` (0 `<script>` tags), `revalidate`, `tags`, `generateStaticParams()`, `paramsSchema`, `searchSchema`, `bodySchema`, `sitemap`, `+api.ts` HTTP verbs, `_middleware.ts` `middleware(ctx, next)`
 
-## Subpath Imports
+## Subpaths
 
-- `welt`: `Link`, `Form`, `Slot`, `Outlet`, `Stack`, `Tabs`, `Split`, `Await`, `Head`, `Image`, `fontFaceCss`, `defer`, `href`, `useRouter`, `useNavigate`, `useLocation`, `usePathname`, `useParams`, `useSearchParams`, `useLoaderData`, `useActionData`, `useMatches`, `useNavigation`, `useNavigationState`, `useSubmit`, `useNonce`, `useScreenVisibility`, `useIsFocused`, `useFocusEffect`, `WELT_ERROR_CATALOG`
-- `welt/server`: `createRequestHandler`, `redirect`, `notFound`, `json`, `createCookieSession`, `signCookieValue`, `verifyCookieValue`, `renderOgImage`, `revalidateTag`, `revalidatePath`, `RevalidationCache`, `Cookies`, `SafeHeaders`, `SecurityError`
-- `welt/router/core`: `compileFromFiles`, `compileFromConfig`, `createMatcher`, `matchRoute`, `matchApiRoute`, `href`, `validateWithSchema`, `createNavigationState`, `transitionNavigation`, `createRouterStore`
-- `welt/routes`: `defineRoutes`, `index`, `route`, `layout`, `group`, `sheet`, `api`, `middleware`, `notFound`, `errorBoundary`, `loading`
-- `welt/config`: `defineConfig`, `resolveWeltConfig`, `loadWeltConfig`
-- `welt/test`: `createAppTest` (`screen.visit`, `screen.see`, `screen.dontSee`, `screen.type`, `screen.tap`, `clock`, `network`, `permissions`)
-- `welt/capabilities`: `CAPABILITY_TABLE`, `isSupportedOnTarget`
-- `welt/errors`: `WELT_ERROR_CATALOG`, `getErrorInfo`
+- `welt`: `Link`, `Form`, `Slot`, `Outlet`, `Stack`, `Tabs`, `Split`, `Await`, `Head`, `Image`, `fontFaceCss`, `defer`, `href`, router/loader/action/navigation/focus hooks
+- `welt/server`: `createRequestHandler`, `redirect`, `notFound`, `json`, `createCookieSession`, `renderOgImage`, `revalidateTag`, `revalidatePath`, `RevalidationCache`, `Cookies`, `SafeHeaders`
+- `welt/data`: `column`, `defineTable`, `defineSchema`, `openDatabase`, `useLiveQuery`, `createSyncHandler`, `createSyncClient`, `SqliteDriver` (Node/Bun SQLite, browser IndexedDB 0 B WASM, phone seam)
+- `welt/test`: `test`, `configurePhoneTest`, `createWebTest`, `createPhoneTest`, `createWeltTest`, `createAppTest` (`open`, `tap`, `type`, `choose`, `see`, `gone`, `back`, `scroll`, `picture`, `clock`, `network`, `permissions`)
+- `welt/verify`, `welt/drive`, `welt/mcp`, `welt/router/core`, `welt/routes`, `welt/config`, `welt/capabilities`, `welt/errors`, `welt/native`, `welt/native/simulator`, `welt/device`
 
 ## Documentation
 
 - [Start](docs/start.md)
 - [Routes](docs/routes.md)
 - [Data & APIs](docs/data.md)
+- [Storage & sync](docs/storage-and-sync.md)
 - [Forms & actions](docs/forms.md)
 - [Sessions & middleware](docs/sessions.md)
 - [Streaming & defer](docs/streaming.md)
 - [Caching & revalidation](docs/caching.md)
 - [Deploying](docs/deploying.md)
 - [Testing](docs/testing.md)
+- [Verify](docs/verify.md)
+- [Drive & MCP](docs/drive-and-mcp.md)
+- [Phone & simulator](docs/phone.md)
+- [CLI reference](docs/cli.md)
+- [Benchmarks](docs/benchmarks.md)
 - [Coming from other frameworks](docs/coming-from-other-frameworks.md)
-- [Error reference](docs/errors/index.md) — stable `WELT_ERR_*` and `WELT_WARN_*` codes, reasons, and fixes
-- [Shop example](examples/shop/) — full 18-feature reference app with tests
+- [Error reference](docs/errors/index.md)
+- [Cross-team seams](docs/seams.md)
+- [Protocol](docs/protocol.md)

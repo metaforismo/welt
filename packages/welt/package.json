@@ -100,6 +100,14 @@
     "./native/simulator": {
       "types": "./dist/native/simulator.d.ts",
       "import": "./dist/native/simulator.js"
+    },
+    "./native/ota": {
+      "types": "./dist/native/ota.d.ts",
+      "import": "./dist/native/ota.js"
+    },
+    "./device": {
+      "types": "./dist/device/index.d.ts",
+      "import": "./dist/device/index.js"
     }
   },
   "files": [

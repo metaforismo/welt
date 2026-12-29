@@ -1,18 +1,24 @@
 # Testing
 
-Welt ships `welt/test` (zero external dependencies) and the `welt test` CLI command so routes, forms, cookies, redirects, time-sensitive logic, and mocked external APIs run in milliseconds.
+Welt ships `welt/test` (zero external dependencies) and the `welt test` CLI command with one declarative language across real Chromium browsers (over CDP, reusing one browser with an isolated `BrowserContext` per test) and the Node phone simulator driver (`welt/native/simulator`).
 
-## Driving an app with `createAppTest`
+## Unified web and phone tests (`test(...)`)
 
-`createAppTest` provides:
+Write one test file using `test` from `welt/test` and run it with `welt test` (`--target web`, `--target phone`, or `--target all`):
 
-- `screen.visit(path)` — load a route and follow redirects while maintaining a cookie jar
-- `screen.see(textOrRegex)` / `screen.dontSee(textOrRegex)` — assert visible page text
-- `screen.type(name, value)` — fill a form input
-- `screen.tap(label)` — click a link or submit button (preserving button `name` and `value`)
-- `clock` — freeze and advance `Date.now()` (`clock.set`, `clock.advance`, `clock.restore`)
-- `network` — intercept outbound `fetch()` calls and inspect recorded requests
-- `permissions` — grant or deny named permissions deterministically
+- `screen.open(path)` — navigate to a route
+- `screen.tap(labelOrTestId)` — tap a button, link, or control (auto-waits for visibility; never sleeps)
+- `screen.type(field, value)` — enter text into a labeled field
+- `screen.choose(field, option?)` — choose a select option or toggle a checkbox/switch
+- `screen.see(textOrRegex)` / `screen.gone(textOrRegex)` — assert visible or absent text
+- `screen.back()` / `screen.scroll(opts)` / `screen.picture()` — history, scrolling, and PNG capture
+- `clock`, `network`, and `permissions` — deterministic time, request interception, and permission state
+
+On failure, `WeltTestFailure` reports the stable code (`WELT_ERR_TEST_NOT_FOUND` or `WELT_ERR_TEST_ASSERT`), what was visible on screen, the closest matching label, and the calling file and line.
+
+## Fast HTTP request handler tests (`createAppTest`)
+
+`createAppTest` tests server loaders, actions, forms, cookies, redirects, frozen clocks, mocked `fetch()`, and permissions directly in-process:
 
 ```tsx welt-example:testing
 import React from "react";
@@ -71,9 +77,10 @@ try {
 }
 ```
 
-## Running checks and tests in CI
+## Running tests in CI
 
 ```sh
 welt check --json
-welt test --json
+welt test --target web --workers 2 --junit reports/welt.xml --json
+welt test --target all --watch
 ```

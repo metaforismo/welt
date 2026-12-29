@@ -16,7 +16,7 @@ npm install
 npm run dev
 ```
 
-Available templates: `blank` and `tabs`.
+Available templates: `blank`, `tabs`, and `full` (sign-in, SQLite CRUD, detail view, settings, API, dark/light theme, and tests).
 
 ## Project layout
 
@@ -58,11 +58,13 @@ if (resolved.web.adapter !== "node") throw new Error("Expected node adapter");
 
 Every CLI command accepts `--json` and returns stable exit codes (`0` ok, `1` error, `2` usage):
 
-- `welt dev` — start the single-process Vite 8 dev server with React Fast Refresh
+- `welt dev` — start the single-process Vite 8 dev server with React Fast Refresh and a `0600` `.welt/dev.json` live dev door
 - `welt types` — generate `.welt/routes.d.ts` from `app/` or `routes.ts`
 - `welt check` — run route validation, TypeScript, leak checks, broken-link checks, and accessibility checks
 - `welt build --adapter node` — build client and server bundles for deployment
 - `welt start` — run the built Node production server
-- `welt test` — run tests with `node --test`
+- `welt test` — run unified web (CDP) and phone (simulator) tests
+- `welt verify` — audit every route across 9 profiles and 8 visual, accessibility, contrast, CLS, and runtime rules
+- `welt describe` / `welt shot` / `welt drive` / `welt mcp` — inspect and drive a running app from the CLI or an MCP agent
 
-Next: [Routes](./routes.md) and [Data loading](./data.md).
+Next: [Routes](./routes.md), [Data loading](./data.md), [Storage & sync](./storage-and-sync.md), and [CLI reference](./cli.md).

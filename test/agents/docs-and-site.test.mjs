@@ -9,7 +9,7 @@ import { transformWithOxc } from "vite";
 import { WELT_ERROR_CATALOG } from "welt/errors";
 import { launchCdpBrowser } from "welt/test";
 import { verifyProject } from "welt/verify";
-import { chromeSkipReason } from "../env.mjs";
+import { chromeSkipReason, layoutWasmSkipReason } from "../env.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const DOCS_DIR = join(REPO_ROOT, "docs");
@@ -138,12 +138,14 @@ function readdirSyncSafe(p) {
   }
 }
 
-test("every TS/TSX/JS code block across all 16 task documentation pages executes cleanly", async () => {
+test("every TS/TSX/JS code block across all 16 task documentation pages executes cleanly", async (t) => {
+  const wasmSkip = layoutWasmSkipReason();
   const runDir = join(REPO_ROOT, ".welt-docs-all-tmp");
   mkdirSync(runDir, { recursive: true });
   try {
     let executed = 0;
     for (const file of TASK_DOCS) {
+      if (file === "phone.md" && wasmSkip) continue;
       const abs = join(DOCS_DIR, file);
       assert.ok(existsSync(abs), `Missing doc page: docs/${file}`);
       const md = readFileSync(abs, "utf8");
@@ -163,7 +165,11 @@ test("every TS/TSX/JS code block across all 16 task documentation pages executes
         await import(`${pathToFileURL(mjsFile).href}?n=${executed++}`);
       }
     }
-    assert.ok(executed >= TASK_DOCS.length + 1, `Expected all blocks executed, ran ${executed}`);
+    if (wasmSkip) {
+      t.skip(wasmSkip);
+    } else {
+      assert.ok(executed >= TASK_DOCS.length + 1, `Expected all blocks executed, ran ${executed}`);
+    }
   } finally {
     rmSync(runDir, { recursive: true, force: true });
   }

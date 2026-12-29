@@ -1,9 +1,20 @@
 #if canImport(UIKit)
 import XCTest
+import WeltProtocol
 @testable import WeltHost
 
 final class PropertyWarningTests: XCTestCase {
     #if DEBUG
+    func testSupportedNames() {
+        let warnings = WeltPropertyWarnings()
+        var lines: [String] = []
+        for kind in [WeltElementKind.textField, .textArea] {
+            warnings.check(kind, FieldTests.names + AccessibilityTests.names) { lines.append($0) }
+        }
+        warnings.check(.view, AccessibilityTests.names) { lines.append($0) }
+        XCTAssertEqual(lines, [])
+    }
+
     func testOncePerKindAndName() {
         let warnings = WeltPropertyWarnings()
         var lines: [String] = []

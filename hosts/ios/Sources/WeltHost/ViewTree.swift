@@ -11,13 +11,19 @@ final class WeltPropertyWarnings {
 
     private func known(_ key: String, on kind: WeltElementKind) -> Bool {
         switch key {
-        case "accessibilityLabel", "accessibilityHint", "accessibilityValue", "accessibilityHidden",
+        case "accessible", "accessibilityLevel", "accessibilityLanguage", "accessibilityExpanded",
+             "accessibilityChecked", "accessibilityPressed", "accessibilityRequired", "accessibilityInvalid",
+             "accessibilityValueNow", "accessibilityValueMin", "accessibilityValueMax", "accessibilityLiveRegion",
+             "accessibilityViewIsModal", "accessibilityLabel", "accessibilityHint", "accessibilityValue", "accessibilityHidden",
              "accessibilityRole", "accessibilityActions", "role", "selected", "disabled",
              "testID", "glassEffect", "enter", "exit", "layoutTransition", "motion", "sharedElementId",
              "scrollLink", "gestureLink", "draggable", "droppable", "cwhtTableId", "dragPayload",
              "longPressMinDuration", "placeholder", "value":
             return true
-        case "secure", "type", "keyboardType", "returnKeyType":
+        case "keyboardType", "returnKeyType", "autocapitalize", "autocorrect", "contentType",
+             "readOnly", "maxLength", "focused":
+            return kind == .textField || kind == .textArea
+        case "secure", "type":
             return kind == .textField
         default:
             return false

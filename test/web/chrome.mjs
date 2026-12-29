@@ -3,17 +3,55 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const CHROME_CANDIDATES = [
-  process.env.CHROME,
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-
 export function findChromeExecutable() {
-  return CHROME_CANDIDATES.find((p) => p && existsSync(p)) ?? null;
+  const candidates = [
+    process.env.CHROME,
+    process.env.WELT_BROWSER,
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ];
+  return candidates.find((p) => p && existsSync(p)) ?? null;
+}
+
+function signalProcessTree(child, sig) {
+  if (!child.pid) return;
+  try {
+    if (process.platform !== "win32") process.kill(-child.pid, sig);
+    else child.kill(sig);
+  } catch {
+    try { child.kill(sig); } catch {}
+  }
+}
+
+async function stopChromeAndCleanProfile(child, profileDir, exitTimeoutMs = 5_000) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((done) => child.once("exit", () => done()));
+    signalProcessTree(child, "SIGTERM");
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        signalProcessTree(child, "SIGKILL");
+      }
+    }, exitTimeoutMs);
+    timer.unref();
+    await Promise.race([exited, new Promise((r) => setTimeout(r, exitTimeoutMs + 2_000))]);
+    clearTimeout(timer);
+  }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      return;
+    } catch (err) {
+      if (err && (err.code === "ENOTEMPTY" || err.code === "EBUSY" || err.code === "EPERM")) {
+        await new Promise((r) => setTimeout(r, 150));
+        continue;
+      }
+      throw err;
+    }
+  }
+  rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 export async function launchChrome() {
@@ -37,7 +75,7 @@ export async function launchChrome() {
       "--disable-backgrounding-occluded-windows",
       "about:blank",
     ],
-    { stdio: ["ignore", "ignore", "pipe"] },
+    { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" },
   );
 
   const wsUrl = await new Promise((resolveUrl, rejectUrl) => {
@@ -265,13 +303,11 @@ export async function launchChrome() {
   }
 
   return {
+    profileDir,
     openPage,
     async close() {
       ws.close();
-      const exited = new Promise((done) => child.once("exit", done));
-      child.kill();
-      await exited;
-      rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      await stopChromeAndCleanProfile(child, profileDir);
     },
   };
 }

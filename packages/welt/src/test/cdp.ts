@@ -672,25 +672,59 @@ async function connectCdpWebSocket(
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
         ws.close();
       }
-      if (child && !child.killed) {
-        const exited = new Promise<void>((done) => {
-          child.once("exit", () => done());
-        });
-        child.kill("SIGTERM");
-        await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 3_000))]);
-        if (!child.killed) {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // ignore
-          }
-        }
-      }
-      if (profileDir) {
-        rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      }
+      await stopBrowserAndCleanProfile(child, profileDir);
     },
   };
+}
+
+function signalBrowserTree(child: ChildProcess, sig: NodeJS.Signals): void {
+  if (!child.pid) return;
+  try {
+    if (process.platform !== "win32") process.kill(-child.pid, sig);
+    else child.kill(sig);
+  } catch {
+    try {
+      child.kill(sig);
+    } catch {
+      // process already gone
+    }
+  }
+}
+
+async function stopBrowserAndCleanProfile(
+  child: ChildProcess | null,
+  profileDir: string | null,
+  exitTimeoutMs = 5_000,
+): Promise<void> {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise<void>((done) => {
+      child.once("exit", () => done());
+    });
+    signalBrowserTree(child, "SIGTERM");
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        signalBrowserTree(child, "SIGKILL");
+      }
+    }, exitTimeoutMs);
+    timer.unref();
+    await Promise.race([exited, new Promise<void>((r) => setTimeout(r, exitTimeoutMs + 2_000))]);
+    clearTimeout(timer);
+  }
+  if (!profileDir) return;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOTEMPTY" || code === "EBUSY" || code === "EPERM") {
+        await new Promise<void>((r) => setTimeout(r, 150));
+        continue;
+      }
+      throw err;
+    }
+  }
+  rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 /**
@@ -723,15 +757,15 @@ export async function launchCdpBrowser(opts?: {
       "--mute-audio",
       "about:blank",
     ],
-    { stdio: ["ignore", "ignore", "pipe"] },
+    { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" },
   );
 
   const wsUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
     let stderr = "";
     const timer = setTimeout(() => {
-      child.kill();
-      rmSync(profileDir, { recursive: true, force: true });
-      rejectUrl(new Error(`Browser startup timed out after 15 s: ${stderr.slice(0, 400)}`));
+      void stopBrowserAndCleanProfile(child, profileDir).finally(() =>
+        rejectUrl(new Error(`Browser startup timed out after 15 s: ${stderr.slice(0, 400)}`)),
+      );
     }, 15_000);
 
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -745,14 +779,14 @@ export async function launchCdpBrowser(opts?: {
 
     child.once("error", (err) => {
       clearTimeout(timer);
-      rmSync(profileDir, { recursive: true, force: true });
-      rejectUrl(err);
+      void stopBrowserAndCleanProfile(child, profileDir).finally(() => rejectUrl(err));
     });
 
     child.once("exit", (code) => {
       clearTimeout(timer);
-      rmSync(profileDir, { recursive: true, force: true });
-      rejectUrl(new Error(`Browser exited early (code ${code}): ${stderr.slice(0, 400)}`));
+      void stopBrowserAndCleanProfile(null, profileDir).finally(() =>
+        rejectUrl(new Error(`Browser exited early (code ${code}): ${stderr.slice(0, 400)}`)),
+      );
     });
   });
 

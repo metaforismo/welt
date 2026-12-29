@@ -3,7 +3,24 @@
   "version": "0.1.0",
   "description": "Scaffold a new Welt project.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/metaforismo/welt.git",
+    "directory": "packages/create-welt"
+  },
+  "homepage": "https://github.com/metaforismo/welt",
+  "bugs": {
+    "url": "https://github.com/metaforismo/welt/issues"
+  },
+  "keywords": [
+    "welt",
+    "create",
+    "scaffold",
+    "react",
+    "vite"
+  ],
   "type": "module",
+  "sideEffects": false,
   "bin": {
     "create-welt": "./dist/bin.js"
   },
@@ -15,7 +32,6 @@
   },
   "files": [
     "dist",
-    "templates",
     "LICENSE"
   ],
   "scripts": {

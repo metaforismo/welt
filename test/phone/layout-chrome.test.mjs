@@ -393,10 +393,54 @@ async function runChrome(trees) {
   return new Promise((resolvePromise, rejectPromise) => {
     let chromeProc = null;
     let settled = false;
-    const cleanup = () => {
-      try { chromeProc?.kill("SIGKILL"); } catch {}
+    const stopAndRemove = async () => {
       try { server.close(); } catch {}
-      try { rmSync(profileDir, { recursive: true, force: true }); } catch {}
+      if (chromeProc && chromeProc.exitCode === null && chromeProc.signalCode === null) {
+        const exited = new Promise((done) => chromeProc.once("exit", () => done()));
+        try {
+          if (process.platform !== "win32" && chromeProc.pid) {
+            process.kill(-chromeProc.pid, "SIGTERM");
+          } else {
+            chromeProc.kill("SIGTERM");
+          }
+        } catch {}
+        const timer = setTimeout(() => {
+          if (chromeProc.exitCode === null && chromeProc.signalCode === null) {
+            try {
+              if (process.platform !== "win32" && chromeProc.pid) {
+                process.kill(-chromeProc.pid, "SIGKILL");
+              } else {
+                chromeProc.kill("SIGKILL");
+              }
+            } catch {}
+          }
+        }, 5_000);
+        timer.unref();
+        await Promise.race([exited, new Promise((r) => setTimeout(r, 7_000))]);
+        clearTimeout(timer);
+      }
+      for (let attempt = 0; attempt < 20; attempt++) {
+        try {
+          rmSync(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+          return;
+        } catch (err) {
+          if (err && (err.code === "ENOTEMPTY" || err.code === "EBUSY" || err.code === "EPERM")) {
+            await new Promise((r) => setTimeout(r, 150));
+            continue;
+          }
+          break;
+        }
+      }
+    };
+    const finishOk = (parsed) => {
+      if (settled) return;
+      settled = true;
+      void stopAndRemove().then(() => resolvePromise(parsed));
+    };
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      void stopAndRemove().then(() => rejectPromise(err));
     };
 
     const server = http.createServer((req, res) => {
@@ -411,12 +455,7 @@ async function runChrome(trees) {
         req.on("end", () => {
           res.writeHead(200, { "content-type": "text/plain" });
           res.end("ok");
-          if (!settled) {
-            settled = true;
-            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-            cleanup();
-            resolvePromise(parsed);
-          }
+          finishOk(JSON.parse(Buffer.concat(chunks).toString("utf8")));
         });
         return;
       }
@@ -439,30 +478,16 @@ async function runChrome(trees) {
           "--window-size=1200,1200",
           url,
         ],
-        { stdio: ["ignore", "ignore", "pipe"] },
+        { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" },
       );
       let stderr = "";
       chromeProc.stderr.on("data", (d) => { stderr += d.toString(); });
-      chromeProc.on("error", (err) => {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          rejectPromise(err);
-        }
-      });
+      chromeProc.on("error", (err) => finishErr(err));
       chromeProc.on("exit", (code) => {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          rejectPromise(new Error(`Chrome exited early with code ${code}: ${stderr.slice(0, 500)}`));
-        }
+        finishErr(new Error(`Chrome exited early with code ${code}: ${stderr.slice(0, 500)}`));
       });
       setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          rejectPromise(new Error("Chrome layout test timed out after 45s"));
-        }
+        finishErr(new Error("Chrome layout test timed out after 45s"));
       }, 45_000).unref();
     });
   });

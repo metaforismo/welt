@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a defect in Welt.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: Describe the actual behavior and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Provide a minimal command, file snippet, or route.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error output
+      description: Paste the error code, message, or stack trace.
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Node.js version, Rust/Xcode version if relevant.
+      placeholder: Linux, Node 22.x
+    validations:
+      required: true

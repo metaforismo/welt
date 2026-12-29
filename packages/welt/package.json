@@ -1,8 +1,28 @@
 {
   "name": "welt",
   "version": "0.1.0",
-  "description": "One project that is a website and a phone app.",
+  "description": "One React project that builds a website and a phone app.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/metaforismo/welt.git",
+    "directory": "packages/welt"
+  },
+  "homepage": "https://github.com/metaforismo/welt",
+  "bugs": {
+    "url": "https://github.com/metaforismo/welt/issues"
+  },
+  "keywords": [
+    "react",
+    "vite",
+    "framework",
+    "ssr",
+    "ios",
+    "mobile",
+    "web",
+    "testing",
+    "sqlite"
+  ],
   "type": "module",
   "sideEffects": false,
   "bin": {

@@ -5,6 +5,8 @@ import { network } from "../device/network.js";
 import { files } from "../device/files.js";
 import { createPhoneStore } from "./phone-store.js";
 import { encodeFields, type Fields } from "./html.js";
+class Unreachable extends Error {}
+
 type Values = Record<string, unknown>;
 export async function plainValues(values: Values): Promise<Values> {
   async function unwrap(value: unknown): Promise<unknown> {
@@ -36,7 +38,7 @@ function screenStatus(appStoreId?: string, onExternal?: (to: string) => void) {
     );
   }
   const listeners = new Set<() => void>();
-  const entries = new Map<string, { offline: true; savedAt: number }>();
+  const entries = new Map<string, { offline: boolean; savedAt: number }>();
   const custom = new Map<string, number>();
   const emit = () => listeners.forEach((f) => f());
   function subscribe(f: () => void) {
@@ -59,6 +61,7 @@ function screenStatus(appStoreId?: string, onExternal?: (to: string) => void) {
       if (!active || !state) return;
       const ask = () => void refresh.current().catch(() => {});
       if (back) ask();
+      if (!state.offline) return;
       const watch = network({
         action: "watch",
         listener: (s) => {
@@ -76,7 +79,7 @@ function screenStatus(appStoreId?: string, onExternal?: (to: string) => void) {
     return createElement(
       "small",
       { role: "status", style: { color: "secondaryLabel" } },
-      "Offline. Last updated " + when + ".",
+      (state.offline ? "Offline." : "Could not update.") + " Last updated " + when + ".",
     );
   }
   return {
@@ -89,8 +92,8 @@ function screenStatus(appStoreId?: string, onExternal?: (to: string) => void) {
       outdated.delete(id);
       if (entries.delete(id)) emit();
     },
-    offline(id: string, savedAt: number) {
-      entries.set(id, { offline: true, savedAt });
+    failed(id: string, savedAt: number, error: unknown) {
+      entries.set(id, { offline: error instanceof Unreachable, savedAt });
       emit();
     },
     custom(id: string) {
@@ -150,7 +153,7 @@ export function createPhoneData({
     try {
       return await fetch(server + address, init);
     } catch {
-      throw Error("The server could not be reached.");
+      throw new Unreachable("The server could not be reached.");
     }
   }
   async function request(
@@ -280,7 +283,15 @@ export function createPhoneData({
         return {};
       }
     }
-    if (fresh && server) return fetchPage();
+    if (fresh && server) {
+      const previous = status.get(key);
+      try {
+        return await fetchPage();
+      } catch (error) {
+        if (previous && !signal?.aborted) status.failed(key, previous.savedAt, error);
+        throw error;
+      }
+    }
     const saved = await store?.get(address);
     const builtin = staticAnswers?.[address];
     if (saved || builtin) {
@@ -291,8 +302,8 @@ export function createPhoneData({
           .then((next) => {
             if (status.outdated.has(key) || JSON.stringify(next) !== JSON.stringify(initial)) update?.(next);
           })
-          .catch(() => {
-            if (!signal?.aborted) status.offline(key, saved?.savedAt ?? build);
+          .catch((error) => {
+            if (!signal?.aborted) status.failed(key, saved?.savedAt ?? build, error);
           });
       return initial;
     }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { MAX_MCP_PAGE_DATA_CHARS, WELT_MCP_TOOLS, frameUntrustedPageData } from "welt/mcp";
+import { chromeSkipReason } from "../env.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const WELT_BIN = join(REPO_ROOT, "packages/welt/dist/cli/bin.js");
@@ -28,7 +29,7 @@ test("MCP tool list has <= 10 tools and <= 1,500 tokens total, and page framing 
   assert.ok(framed.length < MAX_MCP_PAGE_DATA_CHARS + 300, "Framed output must be strictly capped");
 });
 
-test("welt mcp stdio server connects to a running welt dev app, drives interactions, captures screenshots, frames page text as data, and handles errors cleanly", async () => {
+test("welt mcp stdio server connects to a running welt dev app, drives interactions, captures screenshots, frames page text as data, and handles errors cleanly", { skip: chromeSkipReason("node --test test/agents/welt-mcp.test.mjs") }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-mcp-dev-"));
   symlinkSync(join(REPO_ROOT, "node_modules"), join(workDir, "node_modules"), "dir");
   mkdirSync(join(workDir, "app"), { recursive: true });

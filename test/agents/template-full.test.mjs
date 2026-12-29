@@ -4,6 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs
 import { loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { chromeSkipReason } from "../env.mjs";
+
+const tplSkip = chromeSkipReason("node --test test/agents/template-full.test.mjs");
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const CORDWAIN_PKG_DIR = resolve(REPO_ROOT, "../cordwain/packages/cordwain");
@@ -73,7 +76,7 @@ function installFromTarballs(projectDir, weltTgz, cordwainTgz) {
   }
 }
 
-test("create-welt --template full with packed Cordwain tarball goes from empty folder to green welt check && welt test && welt verify", async () => {
+test("create-welt --template full with packed Cordwain tarball goes from empty folder to green welt check && welt test && welt verify", { skip: tplSkip }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-full-tpl-"));
   const tarDir = join(workDir, "tarballs");
   const createExtractDir = join(workDir, "create-welt");
@@ -163,7 +166,7 @@ test("create-welt --template full with packed Cordwain tarball goes from empty f
   }
 });
 
-test("create-welt --template full falls back to plain CSS cleanly when Cordwain is not provided", async () => {
+test("create-welt --template full falls back to plain CSS cleanly when Cordwain is not provided", { skip: tplSkip }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-full-plain-"));
   const tarDir = join(workDir, "tarballs");
   const createExtractDir = join(workDir, "create-welt");

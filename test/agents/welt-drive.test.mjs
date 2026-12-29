@@ -14,6 +14,9 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { chromeSkipReason } from "../env.mjs";
+
+const driveSkip = chromeSkipReason("node --test test/agents/welt-drive.test.mjs");
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const WELT_BIN = join(REPO_ROOT, "packages/welt/dist/cli/bin.js");
@@ -105,7 +108,7 @@ function createDemoDriveServer() {
   });
 }
 
-test("welt describe stays under 400 tokens and welt shot captures PNG", async () => {
+test("welt describe stays under 400 tokens and welt shot captures PNG", { skip: driveSkip }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-shot-desc-"));
   const srv = await createDemoDriveServer();
   try {
@@ -136,7 +139,7 @@ test("welt describe stays under 400 tokens and welt shot captures PNG", async ()
   }
 });
 
-test("welt drive keeps a persistent 0600 UNIX socket session across commands and reports incremental console, requests, and router state", async () => {
+test("welt drive keeps a persistent 0600 UNIX socket session across commands and reports incremental console, requests, and router state", { skip: driveSkip }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-drive-"));
   const srv = await createDemoDriveServer();
   let socketPath = null;
@@ -230,7 +233,7 @@ test("welt drive keeps a persistent 0600 UNIX socket session across commands and
   }
 });
 
-test("welt dev writes 0600 dev-door metadata so welt describe attaches to the running dev app without --url", async () => {
+test("welt dev writes 0600 dev-door metadata so welt describe attaches to the running dev app without --url", { skip: driveSkip }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-dev-door-"));
   symlinkSync(join(REPO_ROOT, "node_modules"), join(workDir, "node_modules"), "dir");
   mkdirSync(join(workDir, "app"), { recursive: true });

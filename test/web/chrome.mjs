@@ -12,8 +12,12 @@ const CHROME_CANDIDATES = [
   "/usr/bin/chromium-browser",
 ];
 
+export function findChromeExecutable() {
+  return CHROME_CANDIDATES.find((p) => p && existsSync(p)) ?? null;
+}
+
 export async function launchChrome() {
-  const executable = CHROME_CANDIDATES.find((p) => p && existsSync(p));
+  const executable = findChromeExecutable();
   if (!executable) {
     throw new Error("No Chrome or Chromium executable found. Set CHROME env var.");
   }

@@ -1,7 +1,8 @@
 import { execSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { layoutWasmSkipReason, xcodeSimulatorSkipReason } from "../env.mjs";
 import {
   buildSimulatorApp,
   deleteSimulator,
@@ -104,6 +105,12 @@ function compareFrameSets(screenName, iosFrames, simFrames) {
     missingInSim,
     missingInIos,
   };
+}
+
+const skipReason = xcodeSimulatorSkipReason() || layoutWasmSkipReason();
+if (skipReason) {
+  console.log(`SKIPPED: ${skipReason}`);
+  process.exit(0);
 }
 
 const bundleOut = resolve(repoRoot, "test/phone/dist/bundle.js");

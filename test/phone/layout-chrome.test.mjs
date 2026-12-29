@@ -1,6 +1,6 @@
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +8,29 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../..");
 const wasmPath = resolve(repoRoot, "crates/layout/dist/welt_layout.wasm");
-const chromeBin = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+function findChrome() {
+  const candidates = [
+    process.env.CHROME,
+    process.env.WELT_BROWSER,
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ];
+  for (const p of candidates) {
+    if (p && existsSync(p)) return p;
+  }
+  for (const bin of ["google-chrome", "chromium", "chromium-browser"]) {
+    const res = spawnSync("which", [bin], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const first = res.status === 0 ? res.stdout.trim().split(/\r?\n/)[0] : "";
+    if (first && existsSync(first)) return first;
+  }
+  return null;
+}
+
+const chromeBin = findChrome();
 
 const TREE_COUNT = Number(process.env.WELT_FLEX_TREES ?? 2000);
 const MAX_DIFF_PX = 0.5;
@@ -447,6 +469,14 @@ async function runChrome(trees) {
 }
 
 async function main() {
+  if (!existsSync(wasmPath)) {
+    console.log("SKIPPED: crates/layout/dist/welt_layout.wasm is missing. Run: npm run build:layout");
+    return;
+  }
+  if (!chromeBin) {
+    console.log("SKIPPED: Chrome or Chromium is not installed. Set CHROME=/path/to/chrome, then run: node test/phone/layout-chrome.test.mjs");
+    return;
+  }
   const rng = makeRng(0x574c5401);
   const trees = [];
   for (let i = 0; i < TREE_COUNT; i++) {

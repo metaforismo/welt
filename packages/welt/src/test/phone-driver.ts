@@ -77,7 +77,7 @@ export function resolveLayoutWasmPath(explicit?: string): string {
   }
 
   throw new Error(
-    "[WELT_ERR_TEST_WASM] Could not locate welt_layout.wasm. Build crates/layout or set WELT_LAYOUT_WASM.",
+    "[WELT_ERR_TEST_WASM] Could not locate welt_layout.wasm. Run `npm run build:layout` or set WELT_LAYOUT_WASM.",
   );
 }
 

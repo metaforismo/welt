@@ -16,6 +16,7 @@ import {
 } from "welt/data";
 import { launchCdpBrowser } from "welt/test";
 import { nodeRequestToWeb, writeWebResponseToNode } from "welt/vite";
+import { chromeSkipReason } from "../env.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 
@@ -303,7 +304,7 @@ test("welt/data sync: two clients, cut connection, offline edits, field-level LW
   }
 });
 
-test("welt/data browser IndexedDB backend runs with 0 B WASM, persists across reloads, and syncs with server in real Chrome", async () => {
+test("welt/data browser IndexedDB backend runs with 0 B WASM, persists across reloads, and syncs with server in real Chrome", { skip: chromeSkipReason("node --test test/agents/welt-data.test.mjs") }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-data-browser-"));
   const serverDb = await openDatabase({ schema: AppSchema, filename: ":memory:" });
   const syncHandler = createSyncHandler(serverDb);

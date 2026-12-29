@@ -111,7 +111,13 @@ test("Swift file analyzer types SwiftUI & UIKit props, events, children, and emi
 
 // The SwiftUI engine is a separate project. Without its WebAssembly file this test has nothing to run on.
 const simulatorWasm = process.env.WELT_SIMULATOR_WASM ?? "";
-test("import Card from './Card.swift' runs through our simulator's SwiftUI engine with props, children, events, and 'use native' errors keeping file & line", { skip: simulatorWasm ? false : "set WELT_SIMULATOR_WASM to the engine's file" }, async () => {
+const layoutWasmPath = resolve(repoRoot, "crates/layout/dist/welt_layout.wasm");
+const swiftSkipReason = !simulatorWasm
+  ? "set WELT_SIMULATOR_WASM to the SwiftUI engine wasm file"
+  : !existsSync(layoutWasmPath)
+    ? "crates/layout/dist/welt_layout.wasm is missing. Run: npm run build:layout"
+    : false;
+test("import Card from './Card.swift' runs through our simulator's SwiftUI engine with props, children, events, and 'use native' errors keeping file & line", { skip: swiftSkipReason }, async () => {
   const distDir = resolve(__dirname, "dist");
   mkdirSync(distDir, { recursive: true });
   const cardPath = resolve(distDir, "Card.swift");
@@ -147,11 +153,11 @@ import {
   registerSimulatorNativeFunction,
 } from "../../../packages/welt/src/native/index.js";
 
-export async function runSwiftSimTest(layoutWasmPath, lapstoneWasmPath) {
+export async function runSwiftSimTest(layoutWasmPath, swiftEngineWasmPath) {
   let swiftEngine;
   let usedWasmSwiftEngine = false;
-  if (lapstoneWasmPath && existsSync(lapstoneWasmPath)) {
-    swiftEngine = await createWasmSwiftEngine(new Uint8Array(readFileSync(lapstoneWasmPath)));
+  if (swiftEngineWasmPath && existsSync(swiftEngineWasmPath)) {
+    swiftEngine = await createWasmSwiftEngine(new Uint8Array(readFileSync(swiftEngineWasmPath)));
     usedWasmSwiftEngine = true;
   }
 

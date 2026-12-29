@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import http from "node:http";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
@@ -9,8 +10,16 @@ import { fileURLToPath } from "node:url";
 // Bundle TS sources on the fly via Node's native TS stripping or test the bundled module via esbuild
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../..");
+const layoutWasmPath = resolve(repoRoot, "crates/layout/dist/welt_layout.wasm");
 
-test("dev-server streams bundle over HTTP and fast_refresh preserves React state over local WebSocket", async () => {
+test(
+  "dev-server streams bundle over HTTP and fast_refresh preserves React state over local WebSocket",
+  {
+    skip: existsSync(layoutWasmPath)
+      ? false
+      : "crates/layout/dist/welt_layout.wasm is missing. Run: npm run build:layout",
+  },
+  async () => {
   // Build a tiny self-contained Node ESM test bundle with esbuild so TSX/React 19/react-reconciler work in Node directly
   const { bundleNodeRunner } = await import("./build-bundle.mjs");
   const tmpEntry = resolve(__dirname, "dist/fast-refresh-runner.mjs");

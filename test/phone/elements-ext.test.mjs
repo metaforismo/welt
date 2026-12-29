@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { bundleNodeRunner } from "./build-bundle.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../..");
+const layoutWasmPath = resolve(repoRoot, "crates/layout/dist/welt_layout.wasm");
 
 test("protocol accepts all 14 extended ElementKinds (22..35) and rejects kind 36", async () => {
   const { CommitBuilder, ElementKind, EventBit, ProtocolState } = await import(
@@ -51,7 +52,14 @@ test("protocol accepts all 14 extended ElementKinds (22..35) and rejects kind 36
   assert.equal(badRes.error.code, "UNKNOWN_ELEMENT_KIND");
 });
 
-test("all 14 new elements render, interact, and paint Canvas 2D in simulator", async () => {
+test(
+  "all 14 new elements render, interact, and paint Canvas 2D in simulator",
+  {
+    skip: existsSync(layoutWasmPath)
+      ? false
+      : "crates/layout/dist/welt_layout.wasm is missing. Run: npm run build:layout",
+  },
+  async () => {
   const distDir = resolve(__dirname, "dist");
   mkdirSync(distDir, { recursive: true });
   const srcPath = resolve(distDir, "elements-ext-src.tsx");

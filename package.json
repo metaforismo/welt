@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "build": "npm run build --workspace=@welt/protocol && npm run build --workspace=welt && npm run build --workspace=create-welt",
+    "build:layout": "node scripts/build-layout.mjs",
     "typecheck": "tsc --noEmit",
     "test:web": "node --test test/web/*.test.mjs",
     "test:web:browser": "node --test test/web/browser.e2e.mjs",

@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { launchChrome } from "./chrome.mjs";
+import { findChromeExecutable, launchChrome } from "./chrome.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 
@@ -107,7 +107,11 @@ function spawnJsonServer(binPath, args, cwd) {
   });
 }
 
-test("packed create-welt + packed welt: blank & tabs templates build, start, and work in Chrome, plus dev HMR keeps state", async () => {
+const chromeSkip = findChromeExecutable()
+  ? false
+  : "Chrome or Chromium is not installed. Install Chrome/Chromium or set CHROME=/path/to/chrome, then run: npm run test:web:browser";
+
+test("packed create-welt + packed welt: blank & tabs templates build, start, and work in Chrome, plus dev HMR keeps state", { skip: chromeSkip }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-e2e-pack-"));
   const tarDir = join(workDir, "tarballs");
   const createExtractDir = join(workDir, "create-welt-pkg");

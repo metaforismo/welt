@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { bundleNodeRunner } from "./build-bundle.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../..");
+const layoutWasmPath = resolve(repoRoot, "crates/layout/dist/welt_layout.wasm");
 
 test("CWHT v1 style tables encode, decode, evaluate zero-JS states/themes/breakpoints, and reject untrusted bytes", async () => {
   const proto = await import("../../packages/protocol/dist/index.js");
@@ -183,7 +184,14 @@ test("protocol accepts pan/pinch/rotate/hover/drag/drop event bits and rejects u
   assert.equal(badRes.error.code, "INVALID_EVENT_MASK");
 });
 
-test("motion, gestures, scroll/finger links, Reduce Motion, and CWHT tables work end-to-end in simulator", async () => {
+test(
+  "motion, gestures, scroll/finger links, Reduce Motion, and CWHT tables work end-to-end in simulator",
+  {
+    skip: existsSync(layoutWasmPath)
+      ? false
+      : "crates/layout/dist/welt_layout.wasm is missing. Run: npm run build:layout",
+  },
+  async () => {
   const distDir = resolve(__dirname, "dist");
   mkdirSync(distDir, { recursive: true });
   const srcPath = resolve(distDir, "motion-sim-src.tsx");

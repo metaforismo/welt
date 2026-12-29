@@ -47,9 +47,11 @@ Route files live in `app/` (or programmatic `routes.ts`, never both):
 
 ```sh
 npm run build
+npm run build:layout
 npm run typecheck
 npm run test:web
 npm run test:web:browser
+npm run test:phone
 npm run test:shop
 ```
 

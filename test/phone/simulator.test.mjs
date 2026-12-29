@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -7,8 +7,16 @@ import { bundleNodeRunner } from "./build-bundle.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../..");
+const layoutWasmPath = resolve(repoRoot, "crates/layout/dist/welt_layout.wasm");
 
-test("unified WeltPhoneApp runs all 7 flows in the simulator without Xcode and renders PNG pictures", async () => {
+test(
+  "unified WeltPhoneApp runs all 7 flows in the simulator without Xcode and renders PNG pictures",
+  {
+    skip: existsSync(layoutWasmPath)
+      ? false
+      : "crates/layout/dist/welt_layout.wasm is missing. Run: npm run build:layout",
+  },
+  async () => {
   const distDir = resolve(__dirname, "dist");
   mkdirSync(distDir, { recursive: true });
 

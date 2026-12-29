@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { verifyProject } from "welt/verify";
+import { chromeSkipReason } from "../env.mjs";
+
+const verifySkip = chromeSkipReason("node --test test/agents/welt-verify.test.mjs");
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const WELT_BIN = join(REPO_ROOT, "packages/welt/dist/cli/bin.js");
@@ -399,7 +402,7 @@ function createVerificationHandler() {
   };
 }
 
-test("welt verify reports 0 findings across 10 well-built pages under all 9 profiles", async () => {
+test("welt verify reports 0 findings across 10 well-built pages under all 9 profiles", { skip: verifySkip }, async () => {
   const result = await verifyProject({
     handler: createVerificationHandler(),
     routes: Object.keys(GOOD_PAGES),
@@ -414,7 +417,7 @@ test("welt verify reports 0 findings across 10 well-built pages under all 9 prof
   assert.equal(result.ok, true);
 });
 
-test("welt verify detects the exact fault on each of 10 single-fault pages plus runtime errors", async () => {
+test("welt verify detects the exact fault on each of 10 single-fault pages plus runtime errors", { skip: verifySkip }, async () => {
   const faultRoutes = [...Object.keys(FAULT_PAGES), "/fault/runtime-error"];
   const result = await verifyProject({
     handler: createVerificationHandler(),
@@ -447,7 +450,7 @@ test("welt verify detects the exact fault on each of 10 single-fault pages plus 
   assert.ok(errFindings.some((f) => f.rule === "error"));
 });
 
-test("welt verify CLI attributes findings to exact source file and line in a Welt project", async () => {
+test("welt verify CLI attributes findings to exact source file and line in a Welt project", { skip: verifySkip }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-verify-cli-"));
   try {
     mkdirSync(join(workDir, "app"), { recursive: true });

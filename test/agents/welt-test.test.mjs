@@ -15,6 +15,11 @@ import {
   formatJunitXml,
   runWeltTests,
 } from "welt/test";
+import { chromeSkipReason, layoutWasmSkipReason } from "../env.mjs";
+
+const webAndPhoneSkip =
+  chromeSkipReason("node --test test/agents/welt-test.test.mjs") || layoutWasmSkipReason();
+const webOnlySkip = chromeSkipReason("node --test test/agents/welt-test.test.mjs");
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const WELT_BIN = join(REPO_ROOT, "packages/welt/dist/cli/bin.js");
@@ -165,7 +170,7 @@ async function runSharedPostFlow(ctx) {
   await ctx.screen.see("Home screen");
 }
 
-test("unified welt/test runs the exact same flow on web (CDP) and phone (simulator), including clock, network, permissions, and picture()", async () => {
+test("unified welt/test runs the exact same flow on web (CDP) and phone (simulator), including clock, network, permissions, and picture()", { skip: webAndPhoneSkip }, async () => {
   const webCtx = await createWeltTest({
     target: "web",
     web: { handler: createDemoHtmlHandler() },
@@ -214,7 +219,7 @@ test("unified welt/test runs the exact same flow on web (CDP) and phone (simulat
   }
 });
 
-test("failures report what was on screen, the closest name, and exact test file + line", async () => {
+test("failures report what was on screen, the closest name, and exact test file + line", { skip: webAndPhoneSkip }, async () => {
   const webCtx = await createWebTest({ handler: createDemoHtmlHandler(), defaultTimeoutMs: 250 });
   try {
     await webCtx.screen.open("/posts/42");
@@ -257,7 +262,7 @@ test("failures report what was on screen, the closest name, and exact test file 
   }
 });
 
-test("one shared browser gives each test a fresh isolated BrowserContext (cookies & localStorage never leak)", async () => {
+test("one shared browser gives each test a fresh isolated BrowserContext (cookies & localStorage never leak)", { skip: webOnlySkip }, async () => {
   const handler = async (req) => {
     const u = new URL(req.url);
     const cookie = req.headers.get("cookie") ?? "none";
@@ -290,7 +295,7 @@ test("one shared browser gives each test a fresh isolated BrowserContext (cookie
   }
 });
 
-test("welt test CLI runs declarative tests in parallel with --json, --junit, and --watch", async () => {
+test("welt test CLI runs declarative tests in parallel with --json, --junit, and --watch", { skip: webOnlySkip }, async () => {
   const workDir = mkdtempSync(join(tmpdir(), "welt-cli-test-"));
   const junitPath = join(workDir, "junit.xml");
   try {

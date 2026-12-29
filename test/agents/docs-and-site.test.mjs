@@ -9,6 +9,7 @@ import { transformWithOxc } from "vite";
 import { WELT_ERROR_CATALOG } from "welt/errors";
 import { launchCdpBrowser } from "welt/test";
 import { verifyProject } from "welt/verify";
+import { chromeSkipReason } from "../env.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const DOCS_DIR = join(REPO_ROOT, "docs");
@@ -203,7 +204,7 @@ test("every stable error code has a documentation page, and AGENTS.md + llms.txt
   assert.ok(llmsText.includes("docs/errors/index.md"), "llms.txt must link docs/errors/index.md");
 });
 
-test("site/ builds with Welt static adapter, ships zero JS on doc pages, supports offline search, and passes welt verify", async () => {
+test("site/ builds with Welt static adapter, ships zero JS on doc pages, supports offline search, and passes welt verify", { skip: chromeSkipReason("node --test test/agents/docs-and-site.test.mjs") }, async () => {
   // 1. welt check on site/
   const checkRes = await runCli(["check", "--json"], SITE_DIR);
   assert.equal(checkRes.status, 0, `site welt check failed:\n${checkRes.stdout}\n${checkRes.stderr}`);

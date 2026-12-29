@@ -73,6 +73,7 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
 
         jsEngine.delegate = self
         jsEngine.start()
+        WeltDeviceBootstrap.registerEnabledServices()
 
         installSystemObservers()
         syncTraitsToEngine()

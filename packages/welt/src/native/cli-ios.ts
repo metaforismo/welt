@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { validateDevicePermissions, type IosPermissionsConfig, type SourceFileInput } from "../device/permissions.js";
 import { createDevServer, type DevServerHandle } from "./dev-server.js";
 
 export interface RunIosOptions {
@@ -14,6 +15,7 @@ export interface RunIosOptions {
   readonly port?: number;
   readonly diagPort?: number;
   readonly bundleId?: string;
+  readonly iosConfig?: IosPermissionsConfig;
   readonly noLaunch?: boolean;
   readonly dryRun?: boolean;
 }
@@ -148,11 +150,36 @@ export async function runIosCommand(argvOrOptions: readonly string[] | RunIosOpt
 
   const appPath = join(derivedDataPath, "Build", "Products", `${configuration}-iphonesimulator`, "WeltApp.app");
 
+  // Validate required iOS Info.plist permission strings and compute selective Swift service flags
+  let swiftDeviceFlags: string[] = [];
+  if (opts.entry) {
+    const entryDir = dirname(resolve(opts.entry));
+    const sourceFiles: SourceFileInput[] = [];
+    const walk = (dir: string): void => {
+      if (!existsSync(dir)) return;
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        if (ent.name.startsWith(".") || ent.name === "node_modules" || ent.name === "dist") continue;
+        const full = join(dir, ent.name);
+        if (ent.isDirectory()) walk(full);
+        else if (/\.(tsx?|jsx?)$/.test(ent.name)) {
+          sourceFiles.push({ file: full, content: readFileSync(full, "utf8") });
+        }
+      }
+    };
+    walk(entryDir);
+    const permRes = validateDevicePermissions(sourceFiles, opts.iosConfig ?? {});
+    if (!permRes.ok) {
+      const msg = permRes.errors.map((e) => `[${e.code}] ${e.file}:${e.line} ${e.message} ${e.fix}`).join("\n");
+      throw new Error(msg);
+    }
+    swiftDeviceFlags = [...permRes.swiftFlags];
+  }
+
   if (opts.dryRun) {
     return { ok: true, appPath, bundlePath: bundleDest };
   }
 
-  runChecked("xcodebuild", [
+  const xcodeArgs = [
     "-project",
     xcodeproj,
     "-target",
@@ -168,8 +195,12 @@ export async function runIosCommand(argvOrOptions: readonly string[] | RunIosOpt
     "CODE_SIGNING_ALLOWED=NO",
     "CODE_SIGNING_REQUIRED=NO",
     "CODE_SIGN_IDENTITY=",
-    "build",
-  ]);
+  ];
+  if (swiftDeviceFlags.length > 0) {
+    xcodeArgs.push(`OTHER_SWIFT_FLAGS=$(inherited) ${swiftDeviceFlags.map((f) => `-D${f}`).join(" ")}`);
+  }
+  xcodeArgs.push("build");
+  runChecked("xcodebuild", xcodeArgs);
 
   if (!existsSync(appPath)) {
     throw new Error(`Expected built app at ${appPath}, but it was not found.`);

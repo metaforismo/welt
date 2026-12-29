@@ -320,6 +320,48 @@ public final class WeltJSEngine: NSObject {
         }
         ctx.setObject(invokeNativeBlock, forKeyedSubscript: "__weltInvokeNative" as NSString)
 
+        // Device services bridge: refusals always resolve as structured values, never exceptions
+        let deviceCallBlock: @convention(block) (String, String, String, JSValue) -> Void = {
+            [weak self] service, method, argsJSON, resolveFn in
+            guard let self else { return }
+            let managedResolve = JSManagedValue(value: resolveFn)
+            self.vm?.addManagedReference(managedResolve, withOwner: self)
+
+            var parsedArgs: [String: Any] = [:]
+            if let data = argsJSON.data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                parsedArgs = dict
+            }
+
+            Task.detached(priority: .userInitiated) {
+                let res = await WeltDeviceRegistry.shared.invoke(service: service, method: method, args: parsedArgs)
+                self.performOnJSThread { [weak self] in
+                    guard let self else { return }
+                    managedResolve?.value?.call(withArguments: [res.toDictionary()])
+                    self.vm?.removeManagedReference(managedResolve, withOwner: self)
+                }
+            }
+        }
+        ctx.setObject(deviceCallBlock, forKeyedSubscript: "__weltDeviceCall" as NSString)
+
+        let deviceSubBlock: @convention(block) (String, String, JSValue) -> Int32 = {
+            [weak self] service, event, cb in
+            guard let self else { return 0 }
+            let managed = JSManagedValue(value: cb)
+            self.vm?.addManagedReference(managed, withOwner: self)
+            return WeltDeviceRegistry.shared.subscribe(service: service, event: event) { [weak self] payloadJSON in
+                self?.performOnJSThread {
+                    managed?.value?.call(withArguments: [payloadJSON])
+                }
+            }
+        }
+        ctx.setObject(deviceSubBlock, forKeyedSubscript: "__weltDeviceSubscribe" as NSString)
+
+        let deviceUnsubBlock: @convention(block) (Int32) -> Void = { subId in
+            WeltDeviceRegistry.shared.unsubscribe(id: subId)
+        }
+        ctx.setObject(deviceUnsubBlock, forKeyedSubscript: "__weltDeviceUnsubscribe" as NSString)
+
         // Native fetch backed by URLSession
         let fetchBlock: @convention(block) (String, String, [String: String], String?, JSValue, JSValue) -> Void = {
             [weak self] urlStr, method, headers, body, resolveFn, rejectFn in

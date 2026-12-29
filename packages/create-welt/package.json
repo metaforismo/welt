@@ -1,0 +1,27 @@
+{
+  "name": "create-welt",
+  "version": "0.1.0",
+  "description": "Scaffold a new Welt project.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "create-welt": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "templates",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "welt-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=welt && npm run build --workspace=create-welt",
+    "typecheck": "tsc --noEmit",
+    "test:web": "node --test test/web/*.test.mjs",
+    "test:web:browser": "node --test test/web/browser.e2e.mjs",
+    "bench:web:size": "node bench/web/size.mjs",
+    "bench:web:zero-js": "node bench/web/zero-js.mjs",
+    "bench:web:build": "node bench/web/build.mjs",
+    "bench:web:hmr": "node bench/web/hmr.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

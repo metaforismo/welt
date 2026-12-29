@@ -1,0 +1,18 @@
+export const EXIT_OK = 0;
+export const EXIT_ERROR = 1;
+export const EXIT_USAGE = 2;
+
+export const CLI_CODES = {
+  OK: "WELT_OK",
+  ERR_USAGE: "WELT_ERR_USAGE",
+  ERR_CONFIG: "WELT_ERR_CONFIG",
+  ERR_ROUTES: "WELT_ERR_ROUTES",
+  ERR_BUILD: "WELT_ERR_BUILD",
+  ERR_CHECK: "WELT_ERR_CHECK",
+  ERR_START: "WELT_ERR_START",
+  ERR_CREATE: "WELT_ERR_CREATE",
+  ERR_DEV: "WELT_ERR_DEV",
+  ERR_UNKNOWN: "WELT_ERR_UNKNOWN",
+} as const;
+
+export type CliCode = (typeof CLI_CODES)[keyof typeof CLI_CODES];

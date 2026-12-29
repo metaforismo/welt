@@ -372,7 +372,7 @@ public final class WeltJSEngine: NSObject {
         ctx.setObject(deviceUnsubBlock, forKeyedSubscript: "__weltDeviceUnsubscribe" as NSString)
 
         // Native fetch backed by URLSession
-        let fetchBlock: @convention(block) (String, String, [String: String], String?, JSValue, JSValue) -> Void = {
+        let fetchBlock: @convention(block) (String, String, [String: String], JSValue, JSValue, JSValue) -> Void = {
             [weak self] urlStr, method, headers, body, resolveFn, rejectFn in
             guard let self else { return }
             let managedResolve = JSManagedValue(value: resolveFn)
@@ -402,8 +402,8 @@ public final class WeltJSEngine: NSObject {
             for (k, v) in headers {
                 req.setValue(v, forHTTPHeaderField: k)
             }
-            if let body {
-                req.httpBody = body.data(using: .utf8)
+            if !body.isNull && !body.isUndefined && method.uppercased() != "GET" && method.uppercased() != "HEAD" {
+                req.httpBody = body.toString()?.data(using: .utf8)
             }
             URLSession.shared.dataTask(with: req) { data, response, error in
                 if let error {
@@ -607,6 +607,9 @@ public final class WeltJSEngine: NSObject {
             var headers = {};
             if (opts.headers && typeof opts.headers === 'object') {
               Object.keys(opts.headers).forEach(function(k) { headers[k] = String(opts.headers[k]); });
+            }
+            if (opts.body != null && (method === 'GET' || method === 'HEAD')) {
+              return Promise.reject(new TypeError('Request with GET/HEAD method cannot have body.'));
             }
             var body = opts.body != null ? String(opts.body) : null;
             return new Promise(function(resolve, reject) {

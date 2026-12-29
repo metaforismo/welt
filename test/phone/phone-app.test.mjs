@@ -23,6 +23,8 @@ async function mount(t, template, loadData, address = "/") {
     const phone = join(root, "phone.js");
     await bundlePhone({ app: root, outFile: phone, minify: true });
     console.log("tabs gzip", gzipSync(readFileSync(phone)).length);
+    // Allow one-side borders, shadow offsets and separate accessibility values.
+    assert.ok(gzipSync(readFileSync(phone)).length <= 81_000);
   }
   const start = performance.now();
   const app = await import(outFile);

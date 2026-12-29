@@ -227,11 +227,9 @@ const table: Record<string,Parser> = {
     if (p.length === 1) return {flex:number(String(v))};
     if (p.length === 2 || p.length === 3) return {flexGrow:number(p[0]!),flexShrink:number(p[1]!),flexBasis:dimension(p[2] ?? 0,c,"flexBasis")};
   },
-  borderStyle(v,c,k) {
+  borderStyle(v) {
     if (v === "none") return {borderWidth:0};
-    if (v === "dashed" || v === "dotted") c.onUnknown(k);
-    else if (v !== "solid") return;
-    return {};
+    if (v === "solid") return {};
   },
   boxShadow(v,c) {
     if (v === "none") return {shadowOpacity:0};
@@ -275,15 +273,17 @@ const table: Record<string,Parser> = {
 function names(list: string, parse: Parser) {
   for (const key of list.split(" ")) table[key] = parse;
 }
-names("border borderTop borderRight borderBottom borderLeft borderInlineStart borderInlineEnd borderBlockStart borderBlockEnd",(v,c,k)=>{
-  const width = k.replace("BlockStart","Top").replace("BlockEnd","Bottom")
-    .replace("InlineStart",c.rtl?"Right":"Left").replace("InlineEnd",c.rtl?"Left":"Right")+"Width";
+const border: Parser = (v,c,k) => {
+  const width = k+"Width";
   if (v === "none") return {[width]:0};
-  const p = parts(String(v));
-  if (p.length > 3 || !table.borderStyle!(p[1]!,c,k) || p[1] === "none") return;
-  const color = colour(p[2] ?? "currentColor",c);
-  if (color !== undefined) return {[width]:length(p[0]!,c,width),borderColor:color};
-});
+  const [size,style,ink="currentColor",extra] = parts(String(v));
+  if (extra) return;
+  if (style === "dashed" || style === "dotted") c.onUnknown(k);
+  else if (style !== "solid") return;
+  const color = colour(ink,c);
+  if (color !== undefined) return {[width]:length(size!,c,width),borderColor:color};
+};
+table.border = border;
 names("color backgroundColor borderColor shadowColor tintColor",(v,c,k)=>{
   const result = colour(v,c);
   if (result !== undefined) return {[k]:result};
@@ -292,14 +292,18 @@ names("width height minWidth minHeight maxWidth maxHeight top right bottom left 
   (v,c,k)=>({[k]:dimension(v,c,k)}));
 for (const side of ["Top","Right","Bottom","Left","Horizontal","Vertical"]) {
   names("margin"+side+" padding"+side,(v,c,k)=>({[k]:dimension(v,c,k)}));
-  if (side !== "Horizontal" && side !== "Vertical") names("border"+side+"Width",(v,c,k)=>({[k]:length(v,c,k)}));
+  if (side !== "Horizontal" && side !== "Vertical") {
+    table["border"+side] = border;
+    table["border"+side+"Width"] = (v,c,k)=>({[k]:length(v,c,k)});
+  }
 }
-for (const prefix of ["padding", "margin", "inset"]) {
+for (const prefix of ["padding", "margin", "inset", "border"]) {
   for (const edge of ["Start", "End"]) {
+    if (prefix === "border") table["borderBlock"+edge] = (v,c) => border(v,c,edge === "Start" ? "borderTop" : "borderBottom");
     table[prefix + "Inline" + edge] = (value, context) => {
       const side = (edge === "Start") !== context.rtl ? "Left" : "Right";
       const key = prefix === "inset" ? side.toLowerCase() : prefix + side;
-      return { [key]: dimension(value, context, key) };
+      return table[key]!(value,context,key);
     };
   }
 }
@@ -341,12 +345,12 @@ export function cssToNative(style: WeltStyleObject, context: Context): WeltStyle
   if (ink?.color != null) c.color = ink.color;
   for (const key of Object.keys(style)) {
     const result = key === "fontSize" ? font : key === "color" ? ink : parse(key);
-    if (result?.borderColor != null && out.borderColor != null && result.borderColor !== out.borderColor) {
-      context.onUnknown("borderColor");
+    if (!result) { c.onUnknown(key); continue; }
+    if (result.borderColor != null && out.borderColor != null && result.borderColor !== out.borderColor) {
+      c.onUnknown("borderColor");
       delete result.borderColor;
     }
-    if (result) Object.assign(out,result);
-    else context.onUnknown(key);
+    Object.assign(out,result);
   }
   if (out.overflow === "hidden" && Number(out.shadowOpacity)>0) c.onUnknown("a clipped view shows no shadow on the phone");
   return out;

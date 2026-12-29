@@ -273,11 +273,22 @@ export async function createDriveSession(options: {
                   if (el instanceof HTMLInputElement && el.value) return el.value.trim();
                   return (el.textContent || "").trim().replace(/\\s+/g, " ");
                 };
+                const isButtonLike = (n) => {
+                  const tag = n.tagName.toLowerCase();
+                  return (
+                    tag === "button" ||
+                    (tag === "input" && (n.type === "submit" || n.type === "button")) ||
+                    n.getAttribute("role") === "button"
+                  );
+                };
                 const vis = nodes.filter(isVis);
+                const btns = vis.filter(isButtonLike);
                 let el =
                   vis.find((n) => n.getAttribute("data-testid") === qTrim) ||
+                  btns.find((n) => getLabel(n) === qTrim) ||
                   vis.find((n) => getLabel(n) === qTrim) ||
                   vis.find((n) => (n.getAttribute("data-testid") || "").toLowerCase() === qLow) ||
+                  btns.find((n) => getLabel(n).toLowerCase() === qLow) ||
                   vis.find((n) => getLabel(n).toLowerCase() === qLow);
                 if (!el && /^[.#\\[]/.test(qTrim)) {
                   try { const s = document.querySelector(qTrim); if (s && isVis(s)) el = s; } catch {}

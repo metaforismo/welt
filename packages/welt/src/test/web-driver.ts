@@ -566,11 +566,22 @@ export async function createWebTest(options: WebTestOptions): Promise<UnifiedTes
           if (el instanceof HTMLInputElement && el.value) return el.value.trim();
           return (el.textContent || "").trim().replace(/\\s+/g, " ");
         };
+        const isButtonLike = (n) => {
+          const tag = n.tagName.toLowerCase();
+          return (
+            tag === "button" ||
+            (tag === "input" && (n.type === "submit" || n.type === "button")) ||
+            n.getAttribute("role") === "button"
+          );
+        };
         const visible = candidates.filter(isVis);
+        const buttons = visible.filter(isButtonLike);
         let el =
           visible.find((n) => n.getAttribute("data-testid") === q) ||
+          buttons.find((n) => getLabel(n) === q) ||
           visible.find((n) => getLabel(n) === q) ||
           visible.find((n) => (n.getAttribute("data-testid") || "").toLowerCase() === qLow) ||
+          buttons.find((n) => getLabel(n).toLowerCase() === qLow) ||
           visible.find((n) => getLabel(n).toLowerCase() === qLow);
         if (!el && /^[.#\\[]/.test(q)) {
           try {

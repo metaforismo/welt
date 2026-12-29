@@ -17,6 +17,8 @@ import { pathToFileURL } from "node:url";
 import { transformWithOxc } from "vite";
 import { loadWeltConfig } from "../config.js";
 import { startBuiltServer, type RunningProdServer } from "../deploy/node.js";
+import { readLiveDevDoor } from "../drive/dev-door.js";
+import { startDevServer, type RunningDevServer } from "../vite/dev.js";
 import { launchCdpBrowser, type CdpBrowser } from "./cdp.js";
 import { WeltTestFailure, type WeltTestFailureDetails } from "./errors.js";
 import { createPhoneTest, type PhoneTestOptions } from "./phone-driver.js";
@@ -311,7 +313,7 @@ async function runPool<T, R>(
 
 interface SharedRuntime {
   browser: CdpBrowser | null;
-  server: RunningProdServer | null;
+  server: RunningProdServer | RunningDevServer | null;
   baseUrl: string | null;
 }
 
@@ -323,10 +325,19 @@ async function ensureSharedRuntime(
 ): Promise<void> {
   if (explicitUrl && !runtime.baseUrl) {
     runtime.baseUrl = explicitUrl;
-  } else if (!runtime.baseUrl && existsSync(join(root, "dist", "manifest.json"))) {
-    const cfg = await loadWeltConfig(root);
-    runtime.server = await startBuiltServer(cfg, { host: "127.0.0.1", port: 0 });
-    runtime.baseUrl = runtime.server.url;
+  } else if (!runtime.baseUrl) {
+    const liveDev = readLiveDevDoor(root);
+    if (liveDev) {
+      runtime.baseUrl = liveDev.url;
+    } else if (existsSync(join(root, "dist", "manifest.json"))) {
+      const cfg = await loadWeltConfig(root);
+      runtime.server = await startBuiltServer(cfg, { host: "127.0.0.1", port: 0 });
+      runtime.baseUrl = runtime.server.url;
+    } else if (existsSync(join(root, "app")) || existsSync(join(root, "routes.ts"))) {
+      const cfg = await loadWeltConfig(root);
+      runtime.server = await startDevServer(cfg, { host: "127.0.0.1", port: 0 });
+      runtime.baseUrl = runtime.server.url;
+    }
   }
 
   if (needsBrowser && !runtime.browser) {

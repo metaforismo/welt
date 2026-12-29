@@ -1,8 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join, resolve } from "node:path";
 import { loadWeltConfig } from "../config.js";
 import { startBuiltServer, type RunningProdServer } from "../deploy/node.js";
+import { createMatcher } from "../router/core/matcher.js";
 import type { RouteTree } from "../router/core/types.js";
 import { discoverRouteTree } from "../router/scan.js";
 import { launchCdpBrowser, type CdpBrowser, type CdpPage } from "../test/cdp.js";
@@ -79,12 +80,35 @@ async function discoverRoutesToVerify(
   const targets: RouteTarget[] = [];
   const seen = new Set<string>();
 
+  // If a production build exists, match pre-rendered staticPages against dynamic routes
+  // so routes with generateStaticParams() are verified at real paths instead of guessing /sample.
+  const staticPathByRouteId = new Map<string, string>();
+  const manifestPath = join(absRoot, config.outDir, "manifest.json");
+  if (existsSync(manifestPath)) {
+    try {
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        staticPages?: readonly string[];
+      };
+      if (Array.isArray(manifest.staticPages) && manifest.staticPages.length > 0) {
+        const matcher = createMatcher(tree.routes, tree);
+        for (const sp of manifest.staticPages) {
+          const matched = matcher.match(sp);
+          if (matched && !staticPathByRouteId.has(matched.route.id)) {
+            staticPathByRouteId.set(matched.route.id, sp);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed manifest and fall back to heuristic sample paths.
+    }
+  }
+
   for (const route of tree.routes) {
     const layoutFiles = route.layouts
       .map((id) => tree.byId[id]?.file)
       .filter((f): f is string => Boolean(f));
     const candidateFiles = [route.file, ...layoutFiles];
-    const sample = samplePathForRoute(route.segments);
+    const sample = staticPathByRouteId.get(route.id) ?? samplePathForRoute(route.segments);
     if (!seen.has(sample)) {
       seen.add(sample);
       targets.push({ path: sample, candidateFiles });
@@ -245,6 +269,7 @@ async function verifySingleRoute(
   routeTarget: RouteTarget,
   profiles: ReadonlySet<VerifyProfileName>,
   buckets: Map<string, DedupBucket>,
+  isDevServer: boolean,
 ): Promise<VerifyRouteSummary> {
   const targetUrl = `${baseUrl}${routeTarget.path}`;
   const checked: VerifyProfileName[] = [];
@@ -510,8 +535,19 @@ async function verifySingleRoute(
     });
     try {
       await slowPage.cdp("Page.addScriptToEvaluateOnNewDocument", { source: CLS_INIT_SCRIPT });
-      await slowPage.setNetworkThrottling("slow-3g");
-      await slowPage.goto(targetUrl, { timeoutMs: 25_000 });
+      if (isDevServer) {
+        // Vite dev serves unminified React (~1.2 MB) across many ESM requests; throttle latency & bandwidth
+        // enough to expose CLS/broken assets without timing out unbundled dev module waterfalls.
+        await slowPage.cdp("Network.emulateNetworkConditions", {
+          offline: false,
+          latency: 250,
+          downloadThroughput: 250_000,
+          uploadThroughput: 125_000,
+        });
+      } else {
+        await slowPage.setNetworkThrottling("slow-3g");
+      }
+      await slowPage.goto(targetUrl, { timeoutMs: 45_000 });
       await waitForAuditReady(slowPage, true, 120);
       const audit = await runDomAudit(slowPage, {
         viewportWidth: 1280,
@@ -630,7 +666,15 @@ export async function verifyProject(options: VerifyOptions = {}): Promise<Verify
 
   try {
     for (const rt of routeTargets) {
-      const summary = await verifySingleRoute(browser, baseUrl, absRoot, rt, profiles, buckets);
+      const summary = await verifySingleRoute(
+        browser,
+        baseUrl,
+        absRoot,
+        rt,
+        profiles,
+        buckets,
+        devServer !== null,
+      );
       routeSummaries.push(summary);
     }
   } finally {

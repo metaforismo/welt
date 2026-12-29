@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { buildFullTemplateFiles } from "./full-template.js";
 
-export type TemplateName = "blank" | "tabs";
+export type TemplateName = "blank" | "tabs" | "full";
 
 export interface ScaffoldOptions {
   readonly dir: string;
   readonly template?: TemplateName;
   readonly weltVersion?: string;
+  readonly cordwainVersion?: string;
 }
 
 export interface ScaffoldResult {
@@ -356,8 +358,8 @@ export default function SettingsSheet() {
 
 export function scaffoldProject(options: ScaffoldOptions): ScaffoldResult {
   const template: TemplateName = options.template ?? "blank";
-  if (template !== "blank" && template !== "tabs") {
-    throw new Error(`Unknown template "${String(template)}". Use "blank" or "tabs".`);
+  if (template !== "blank" && template !== "tabs" && template !== "full") {
+    throw new Error(`Unknown template "${String(template)}". Use "blank", "tabs", or "full".`);
   }
 
   const targetDir = resolve(options.dir);
@@ -370,7 +372,11 @@ export function scaffoldProject(options: ScaffoldOptions): ScaffoldResult {
     .replace(/[^a-z0-9-_]/g, "-")
     .replace(/^-+|-+$/g, "");
   const projectName = rawName || "welt-app";
-  const filesMap = buildFiles(projectName, template, options.weltVersion ?? "^0.1.0");
+  const weltSpec = options.weltVersion ?? "^0.1.0";
+  const filesMap =
+    template === "full"
+      ? buildFullTemplateFiles(projectName, weltSpec, options.cordwainVersion)
+      : buildFiles(projectName, template, weltSpec);
   const written: string[] = [];
 
   mkdirSync(targetDir, { recursive: true });

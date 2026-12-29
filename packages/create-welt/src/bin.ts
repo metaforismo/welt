@@ -5,12 +5,14 @@ function parseArgs(argv: readonly string[]): {
   readonly dir?: string;
   readonly template: TemplateName;
   readonly weltVersion?: string;
+  readonly cordwainVersion?: string;
   readonly json: boolean;
   readonly help: boolean;
 } {
   let dir: string | undefined;
   let template: TemplateName = "blank";
   let weltVersion: string | undefined;
+  let cordwainVersion: string | undefined;
   let json = false;
   let help = false;
 
@@ -26,17 +28,21 @@ function parseArgs(argv: readonly string[]): {
       weltVersion = argv[++i];
     } else if (arg.startsWith("--welt-version=")) {
       weltVersion = arg.slice("--welt-version=".length);
+    } else if (arg === "--cordwain-version" && argv[i + 1]) {
+      cordwainVersion = argv[++i];
+    } else if (arg.startsWith("--cordwain-version=")) {
+      cordwainVersion = arg.slice("--cordwain-version=".length);
     } else if (!arg.startsWith("-") && !dir) {
       dir = arg;
     }
   }
-  return { dir, template, weltVersion, json, help };
+  return { dir, template, weltVersion, cordwainVersion, json, help };
 }
 
 const args = parseArgs(process.argv.slice(2));
 const targetDir = args.dir;
 if (args.help || !targetDir) {
-  const usage = "Usage: create-welt <dir> [--template blank|tabs] [--json]";
+  const usage = "Usage: create-welt <dir> [--template blank|tabs|full] [--cordwain-version spec] [--json]";
   if (args.json) {
     process.stdout.write(
       JSON.stringify({
@@ -56,6 +62,7 @@ try {
     dir: targetDir,
     template: args.template,
     weltVersion: args.weltVersion,
+    cordwainVersion: args.cordwainVersion,
   });
   if (args.json) {
     process.stdout.write(

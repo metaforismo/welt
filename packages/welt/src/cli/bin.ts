@@ -40,6 +40,7 @@ const VALUE_FLAGS = new Set([
   "adapter",
   "template",
   "welt-version",
+  "cordwain-version",
   "target",
   "url",
   "workers",
@@ -190,7 +191,11 @@ async function main(): Promise<void> {
           typeof parsed.flags["welt-version"] === "string"
             ? parsed.flags["welt-version"]
             : undefined;
-        const res = scaffoldProject({ dir: target, template, weltVersion });
+        const cordwainVersion =
+          typeof parsed.flags["cordwain-version"] === "string"
+            ? parsed.flags["cordwain-version"]
+            : undefined;
+        const res = scaffoldProject({ dir: target, template, weltVersion, cordwainVersion });
         emit(
           asJson,
           { ok: true, code: CLI_CODES.OK, dir: res.dir, template: res.template, files: res.files },

@@ -63,6 +63,16 @@ Measured on Apple M3 (darwin arm64), Node v25.8.2, 2026-12-29, load average `10.
 | Build, three routes | `npm run bench:web:build` | 0.278 s | Median of 5 runs (233–300 ms); cold 0.295 s |
 | Save to screen, web, state kept | `npm run bench:web:hmr` | 33.71 ms | Median of 10 saves in Chrome (27.95–38.57 ms), `useState` kept |
 
+Shop benchmark (`examples/shop`, 9 page routes, 3 API routes, 10 pre-rendered pages), measured on Apple M3 (darwin arm64), Node v25.8.2, 2026-12-29, high shared-machine load average `18.54 13.75 13.73` (`uptime`):
+
+| Metric | Command | Measured | Notes |
+| --- | --- | ---: | --- |
+| Shop JS: `/en/manifesto` (`client = false`) | `npm run bench:web:shop` | 0 B | 0 `<script>` tags |
+| Shop JS: interactive routes (`/en`, `[slug]`, `search`, `cart`, `sign-in`) | `npm run bench:web:shop` | 82.34–84.23 KB gzip | Route-split; React 19.3.1 baseline is 65.75 KB gzip |
+| Shop TTFB: cached `[slug]` / dynamic SSR routes | `npm run bench:web:shop` | 0.67 ms / 3.81–7.63 ms | Median of 7 requests on built Node server |
+| Shop build (9 page + 3 API routes) | `npm run bench:web:shop` | 1.886 s (min 0.706 s) | Median of 5 runs under load 18.54 (0.249 s single build on packed copy) |
+| Shop save to screen, state kept | `npm run bench:web:shop` | 31.63 ms | Median of 7 saves in Chrome (27.11–44.76 ms), input state kept |
+
 ## License
 
 MIT (Copyright 2026 Francesco Giannicola).

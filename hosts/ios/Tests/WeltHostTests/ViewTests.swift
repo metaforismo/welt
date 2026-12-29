@@ -83,5 +83,24 @@ final class ViewTests: XCTestCase {
         let reason = "Request with GET/HEAD method cannot have body."
         XCTAssertEqual(output, "1-false-0-|2-false-0-|3-false-5-hello|4-false-4-null|\(reason)|\(reason)")
     }
+    private func fetchPair(headers: String, app: Bool) throws -> (URL, String) {
+        try probeHTTP(headers: headers, script: """
+            const headers = \(app ? "{'X-Welt-App':'test'}" : "{}");
+            const first = await fetch(url,{headers});
+            const second = await fetch(url,{headers});
+            console.log(JSON.stringify([first.headers.has('set-cookie'),first.headers.get('set-cookie'),
+              first.headers.get('set-cookie2'),await first.text(),await second.text()]));
+            """)
+    }
+
+    func testCookieNamesWithoutValues() throws {
+        let (url, output) = try fetchPair(headers: "Set-Cookie: session=abc; HttpOnly\r\nSet-Cookie2: other=abc\r\nCache-Control: no-store", app: true)
+        for cookie in HTTPCookieStorage.shared.cookies(for: url) ?? [] where cookie.value == "abc" {
+            HTTPCookieStorage.shared.deleteCookie(cookie)
+        }
+        XCTAssertFalse(output.contains("abc"))
+        XCTAssertTrue(output.hasPrefix("[true,null,null,"))
+        XCTAssertTrue(output.contains("2-true"), output)
+    }
 }
 #endif

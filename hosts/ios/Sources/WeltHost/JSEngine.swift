@@ -415,7 +415,8 @@ public final class WeltJSEngine: NSObject {
                 var respHeaders: [String: String] = [:]
                 if let fields = http?.allHeaderFields {
                     for (k, v) in fields {
-                        respHeaders[String(describing: k).lowercased()] = String(describing: v)
+                        let name = String(describing: k).lowercased()
+                        respHeaders[name] = name == "set-cookie" || name == "set-cookie2" ? "" : String(describing: v)
                     }
                 }
                 let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""

@@ -8,6 +8,7 @@ import { discoverRouteTree } from "../router/scan.js";
 import { generateRouteTypes } from "../router/typegen.js";
 import { formatJunitXml, runWeltTests, type WeltTestRunResult } from "../test/runner.js";
 import type { TestTarget } from "../test/types.js";
+import { verifyProject, type VerifyProfileName } from "../verify/index.js";
 import { buildProject } from "../vite/build.js";
 import { startDevServer } from "../vite/dev.js";
 import { runCheck } from "./check.js";
@@ -49,6 +50,8 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
             "workers",
             "filter",
             "junit",
+            "profiles",
+            "routes",
           ].includes(key)
         ) {
           flags[key] = next;
@@ -92,7 +95,8 @@ Usage:
   welt start [--root dir] [--port 3000] [--host 127.0.0.1] [--json]
   welt types [--root dir] [--json]
   welt check [--root dir] [--no-types] [--json]
-  welt test [files...] [--target web|phone|all] [--url url] [--workers n] [--watch] [--junit [file]] [--filter text] [--root dir] [--json]`;
+  welt test [files...] [--target web|phone|all] [--url url] [--workers n] [--watch] [--junit [file]] [--filter text] [--root dir] [--json]
+  welt verify [--url url] [--routes /,/about] [--profiles ...] [--root dir] [--json]`;
 
 const VALID_ADAPTERS: ReadonlySet<string> = new Set([
   "static",
@@ -356,6 +360,53 @@ async function main(): Promise<void> {
         if (!isWatch) {
           printResult(res);
         }
+        process.exit(res.ok ? EXIT_OK : EXIT_ERROR);
+      }
+
+      case "verify": {
+        const routesArg =
+          typeof parsed.flags.routes === "string"
+            ? parsed.flags.routes
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : parsed.positionals.length > 0
+              ? [...parsed.positionals]
+              : undefined;
+        const profilesArg =
+          typeof parsed.flags.profiles === "string"
+            ? (parsed.flags.profiles
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean) as VerifyProfileName[])
+            : undefined;
+        const res = await verifyProject({
+          root,
+          url: typeof parsed.flags.url === "string" ? parsed.flags.url : undefined,
+          routes: routesArg,
+          profiles: profilesArg,
+        });
+        const summary = res.ok
+          ? `Verify passed (${res.routes.length} routes, 0 findings, ${res.durationMs} ms).`
+          : res.findings
+              .map(
+                (f) =>
+                  `${f.severity} [${f.code}] ${f.route} (${f.profiles.join(",")}) ${f.file}:${f.line} ${f.element} — ${f.message}\n  Fix: ${f.fix}`,
+              )
+              .join("\n");
+        emit(
+          asJson,
+          {
+            ok: res.ok,
+            code: res.ok ? CLI_CODES.OK : CLI_CODES.ERR_VERIFY,
+            root: res.root,
+            url: res.url,
+            routes: res.routes,
+            findings: res.findings,
+            durationMs: res.durationMs,
+          },
+          summary,
+        );
         process.exit(res.ok ? EXIT_OK : EXIT_ERROR);
       }
 

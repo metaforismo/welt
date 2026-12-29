@@ -500,7 +500,9 @@ async function connectCdpWebSocket(
       ): Promise<T> {
         const expression =
           typeof expressionOrFn === "string"
-            ? expressionOrFn
+            ? args.length > 0
+              ? `(${expressionOrFn})(...${JSON.stringify(args)})`
+              : expressionOrFn
             : `(${expressionOrFn.toString()})(...${JSON.stringify(args)})`;
         const res = await cdp<{
           result?: { value?: T; description?: string };

@@ -509,7 +509,7 @@ function RouteView({
         }
       >
         <Actions.Provider value={{ submit, data: action, submission }}>
-          {report && Notice && (
+          {report && result.page && Notice && (
             <Notice id={key} active={active === key} retry={() => app.remote!.refresh([entry], key)} />
           )}
           {Page ? <Page address={addressOf(entry)} /> : null}

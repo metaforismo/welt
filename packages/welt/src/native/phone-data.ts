@@ -1,6 +1,6 @@
 import { createClientDeferredRegistry, hydrateDeferredValues } from "../runtime/deferred.js";
 
-import { createElement, useEffect, useRef, useSyncExternalStore } from "react";
+import { createElement, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { network } from "../device/network.js";
 import { files } from "../device/files.js";
 import { createPhoneStore } from "./phone-store.js";
@@ -46,6 +46,8 @@ function screenStatus(appStoreId?: string, onExternal?: (to: string) => void) {
     };
   }
   function Notice({ id, active, retry }: { id: string; active: boolean; retry: () => Promise<void> }) {
+    const [ready, setReady] = useState(false);
+    useEffect(() => setReady(true), []);
     const state = useSyncExternalStore(subscribe, () => entries.get(id));
     const hidden = useSyncExternalStore(subscribe, () => custom.has(id));
     const wasActive = useRef(active);
@@ -65,7 +67,7 @@ function screenStatus(appStoreId?: string, onExternal?: (to: string) => void) {
       });
       if (watch.ok) return watch.value;
     }, [active, state]);
-    if (!state || hidden) return null;
+    if (!ready || !state || hidden) return null;
     const date = new Date(state.savedAt);
     const when =
       date.toDateString() === new Date().toDateString()

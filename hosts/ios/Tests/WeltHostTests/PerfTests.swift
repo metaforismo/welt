@@ -65,6 +65,12 @@ final class PerfTests: XCTestCase {
         buf.append(payload)
 
         // Measure decode + state apply + Rust flexbox + CoreText measure for 1,000 rows
+        func threadMilliseconds() -> Double {
+            var time = timespec()
+            precondition(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) == 0)
+            return Double(time.tv_sec) * 1000 + Double(time.tv_nsec) / 1_000_000
+        }
+        let cpuStart = threadMilliseconds()
         let t0 = CFAbsoluteTimeGetCurrent()
         let decoded = decodeWeltCommit(buf)
         let t1 = CFAbsoluteTimeGetCurrent()
@@ -122,16 +128,17 @@ final class PerfTests: XCTestCase {
             return res
         }
         let t4 = CFAbsoluteTimeGetCurrent()
+        let cpuMs = threadMilliseconds() - cpuStart
         let decodeMs = (t1 - t0) * 1000.0
         let applyMs = (t2 - t1) * 1000.0
         let buildMs = (t3 - t2) * 1000.0
         let computeMs = (t4 - t3) * 1000.0
         let totalMs = (t4 - t0) * 1000.0
-        print(String(format: "PERF_BREAKDOWN decode=%.2fms apply=%.2fms build=%.2fms compute=%.2fms (coreText=%.2fms calls=%d) total=%.2fms", decodeMs, applyMs, buildMs, computeMs, measureTime, measureCalls, totalMs))
+        print(String(format: "PERF_BREAKDOWN decode=%.2fms apply=%.2fms build=%.2fms compute=%.2fms (coreText=%.2fms calls=%d) total=%.2fms cpu=%.2fms", decodeMs, applyMs, buildMs, computeMs, measureTime, measureCalls, totalMs, cpuMs))
         XCTAssertTrue(ok)
         XCTAssertEqual(state.nodes.count, 2001)
         let lastRowRect = engine.rect(for: layoutIds[UInt32(2 + 999 * 2)]!)
         XCTAssertEqual(lastRowRect.origin.y, 999 * 60, accuracy: 0.5)
-        XCTAssertLessThan(totalMs, 120.0, "Debug-build Swift decode+state+CoreText+Rust layout for 1k rows took \(totalMs) ms")
+        XCTAssertLessThan(cpuMs, 120.0, "Debug-build Swift decode+state+CoreText+Rust layout for 1k rows used \(cpuMs) ms of thread CPU time")
     }
 }

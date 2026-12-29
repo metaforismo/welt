@@ -1,0 +1,63 @@
+# Welt
+
+> One React 19 + Vite 8 project that builds a website and a phone app. Peers: `react` 19, `react-dom` 19, `vite` 8. Zero other runtime dependencies.
+
+## CLI Commands (all accept `--json`, exit 0 ok / 1 error / 2 usage)
+
+- `welt create <dir> [--template blank|tabs] [--json]`
+- `welt dev [--root dir] [--port 3000] [--host 127.0.0.1] [--json]`
+- `welt build [--root dir] [--adapter static|node|bun|deno|vercel|cloudflare|docker] [--json]`
+- `welt start [--root dir] [--port 3000] [--host 127.0.0.1] [--json]`
+- `welt types [--root dir] [--json]`
+- `welt check [--root dir] [--no-types] [--json]`
+- `welt test [files...] [--root dir] [--json]`
+
+## File Routing (`app/` or `routes.ts`, never both)
+
+- `index.tsx` -> `/`
+- `[slug].tsx` -> required param; `[[page]].tsx` -> optional param; `[...path].tsx` -> rest param
+- `(group)/` -> layout group omitted from URL
+- `settings.sheet.tsx` -> modal dialog sheet with its own URL
+- Mode suffixes (file or folder): `+static`, `+server`, `+client`, `+api`
+- Special files: `_layout.tsx` (`<Slot />`), `_middleware.ts`, `+error.tsx`, `+not-found.tsx`, `+loading.tsx`
+- Helper files prefixed with `_` (e.g. `app/_lib/db.server.ts`) are ignored by route discovery.
+
+## Route Module Exports
+
+- `default`: React component
+- `loader(ctx)`: server data loader (`ctx`: `request`, `url`, `params`, `search`, `cookies`, `headers`, `context`, `signal`, `tags(...)`, `env`). Stripped from client bundles.
+- `action(ctx)`: handles POST/PUT/PATCH/DELETE (`ctx` adds `fields`, `formData`, `json`). Works without JS (303 PRG or SSR re-render) and with JS. Stripped from client bundles.
+- `meta`: `MetaDescriptor[]` or `({ data, leafData, params, location }) => MetaDescriptor[]`. Supports `{ title }`, `{ name, content }`, `{ property, content }`, `{ tagName: "link", ... }`, `{ tagName: "html", lang, dir, "data-theme" }`, `{ tagName: "style", content }`, `{ tagName: "script", content }` (auto-nonced with CSP nonce on interactive pages, omitted on `client = false`).
+- `client = false`: zero-JS static page (0 `<script>` tags; build fails with `WELT_ERR_ZERO_JS` if hooks or event handlers are used).
+- `revalidate = 60`, `tags = ["..."]`: time and tag revalidation with ETag/304. Requests with `Cookie` or `Authorization` bypass public cache; responses with `Set-Cookie` are never cached publicly.
+- `generateStaticParams()`: returns param objects for static pre-rendering and `/sitemap.xml`.
+- `paramsSchema`, `searchSchema`, `bodySchema` (`+api.ts`): Standard Schema v1 validators.
+- `sitemap = false | { priority, changefreq, lastmod }`
+- `+api.ts`: exports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS` receiving `{ request, url, params, search, body, headers, cookies, context, env }`.
+- `_middleware.ts`: exports `middleware(ctx, next)` receiving `{ request, url, params, headers, cookies, context, env }`; may return or throw `redirect()` / `notFound()`.
+
+## Subpath Imports
+
+- `welt`: `Link`, `Form`, `Slot`, `Outlet`, `Stack`, `Tabs`, `Split`, `Await`, `Head`, `Image`, `fontFaceCss`, `defer`, `href`, `useRouter`, `useNavigate`, `useLocation`, `usePathname`, `useParams`, `useSearchParams`, `useLoaderData`, `useActionData`, `useMatches`, `useNavigation`, `useNavigationState`, `useSubmit`, `useNonce`, `useScreenVisibility`, `useIsFocused`, `useFocusEffect`, `WELT_ERROR_CATALOG`
+- `welt/server`: `createRequestHandler`, `redirect`, `notFound`, `json`, `createCookieSession`, `signCookieValue`, `verifyCookieValue`, `renderOgImage`, `revalidateTag`, `revalidatePath`, `RevalidationCache`, `Cookies`, `SafeHeaders`, `SecurityError`
+- `welt/router/core`: `compileFromFiles`, `compileFromConfig`, `createMatcher`, `matchRoute`, `matchApiRoute`, `href`, `validateWithSchema`, `createNavigationState`, `transitionNavigation`, `createRouterStore`
+- `welt/routes`: `defineRoutes`, `index`, `route`, `layout`, `group`, `sheet`, `api`, `middleware`, `notFound`, `errorBoundary`, `loading`
+- `welt/config`: `defineConfig`, `resolveWeltConfig`, `loadWeltConfig`
+- `welt/test`: `createAppTest` (`screen.visit`, `screen.see`, `screen.dontSee`, `screen.type`, `screen.tap`, `clock`, `network`, `permissions`)
+- `welt/capabilities`: `CAPABILITY_TABLE`, `isSupportedOnTarget`
+- `welt/errors`: `WELT_ERROR_CATALOG`, `getErrorInfo`
+
+## Documentation
+
+- [Start](docs/start.md)
+- [Routes](docs/routes.md)
+- [Data & APIs](docs/data.md)
+- [Forms & actions](docs/forms.md)
+- [Sessions & middleware](docs/sessions.md)
+- [Streaming & defer](docs/streaming.md)
+- [Caching & revalidation](docs/caching.md)
+- [Deploying](docs/deploying.md)
+- [Testing](docs/testing.md)
+- [Coming from other frameworks](docs/coming-from-other-frameworks.md)
+- [Error reference](docs/errors/index.md) — stable `WELT_ERR_*` and `WELT_WARN_*` codes, reasons, and fixes
+- [Shop example](examples/shop/) — full 18-feature reference app with tests

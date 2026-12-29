@@ -42,6 +42,8 @@ final class WeltPropertyWarnings {
 }
 #endif
 
+let datePrompts = ["date": "Choose a date", "time": "Choose a time"]
+
 private let stateWords: [(String, String, String?, String?)] = [
     ("accessibilityExpanded", "Expanded", "Collapsed", nil),
     ("accessibilityChecked", "Checked", "Not checked", "Mixed"),
@@ -102,6 +104,7 @@ public final class WeltViewTree {
     private var views: [UInt32: UIView] = [:]
     private var gestures: [UInt32: WeltGestureAttachment] = [:]
     private var nodeStateBits: [UInt32: UInt16] = [:]
+    private var controlMeasurements: [UInt32: WeltControlSize] = [:]
     private var navStacks: [UInt32: WeltNavStackController] = [:]
     private var navScreens: [UInt32: WeltScreenViewController] = [:]
     private var tabBars: [UInt32: WeltTabBarController] = [:]
@@ -449,6 +452,7 @@ public final class WeltViewTree {
         if !isReset && removedAny {
             let liveSlots = Set(state.nodes.keys)
             for slot in Array(views.keys) where !liveSlots.contains(slot) {
+                controlMeasurements[slot] = nil
                 liveRegions[slot] = nil
                 accessibility[slot] = nil
                 gestures[slot]?.detach()
@@ -621,6 +625,7 @@ public final class WeltViewTree {
         gestures.removeAll()
         nodeStateBits.removeAll()
         for (_, v) in views { v.removeFromSuperview() }
+        controlMeasurements.removeAll()
         views.removeAll()
         liveRegions.removeAll()
         accessibility.removeAll()
@@ -715,7 +720,9 @@ public final class WeltViewTree {
         case .picker:
             v = WeltPicker()
         case .datePicker:
-            v = WeltDatePicker()
+            let date = WeltDateControl()
+            date.onSizeChange = { [weak self] in self?.controlMeasurements[node.slot]?.invalidate() }
+            v = date
         case .swiftView:
             v = WeltSwiftHostView()
         case .canvas:
@@ -1037,6 +1044,7 @@ public final class WeltViewTree {
                 self?.emitEvent?(slot, gen, event, payload)
             }
         }
+        controlMeasurements[node.slot]?.invalidate()
         let resolved = resolvedStyleMap(for: node)
         let styles = resolved.records
         let cwhtEval = resolved.cwhtEval
@@ -1286,14 +1294,16 @@ public final class WeltViewTree {
                 let options = stringArrayProp(node, "options") ?? []
                 let selected = intProp(node, "selectedIndex") ?? 0
                 let mode = stringProp(node, "pickerStyle") ?? "segmented"
-                pk.configure(options: options, selectedIndex: selected, mode: mode)
+                pk.configure(options: options, selectedIndex: selected, mode: mode, disabled: boolProp(node, "disabled") == true)
             }
         case .datePicker:
-            if let dp = view as? WeltDatePicker {
+            if let dp = view as? WeltDateControl {
                 dp.configure(
                     timestampMs: doubleProp(node, "value"),
                     mode: stringProp(node, "mode"),
-                    style: stringProp(node, "pickerStyle")
+                    style: stringProp(node, "pickerStyle"),
+                    disabled: boolProp(node, "disabled") == true,
+                    min: doubleProp(node, "min"), max: doubleProp(node, "max")
                 )
             }
         case .swiftView:
@@ -1671,23 +1681,16 @@ public final class WeltViewTree {
                 hasMeasure = true
                 tag = controlTagMask | UInt64(controlSizes.count)
                 controlSizes.append(WeltSize(width: 200, height: 96))
-            case .picker:
-                hasMeasure = true
-                tag = controlTagMask | UInt64(controlSizes.count)
-                controlSizes.append(WeltSize(width: 200, height: 34))
-            case .datePicker:
-                hasMeasure = true
-                tag = controlTagMask | UInt64(controlSizes.count)
-                controlSizes.append(WeltSize(width: 140, height: 36))
-            case .segmentedControl:
-                hasMeasure = true
-                tag = controlTagMask | UInt64(controlSizes.count)
-                controlSizes.append(WeltSize(width: 220, height: 34))
-            case .stepper:
-                hasMeasure = true
-                tag = controlTagMask | UInt64(controlSizes.count)
-                controlSizes.append(WeltSize(width: 94, height: 32))
-            case .menu, .shareLink:
+            case .picker, .datePicker, .segmentedControl, .stepper, .menu:
+                if let view = views[slot] {
+                    let cache = controlMeasurements[slot] ?? WeltControlSize()
+                    controlMeasurements[slot] = cache
+                    let size = cache.measure(view)
+                    hasMeasure = true
+                    tag = controlTagMask | UInt64(controlSizes.count)
+                    controlSizes.append(WeltSize(width: Float(size.width), height: Float(size.height)))
+                }
+            case .shareLink:
                 hasMeasure = true
                 tag = controlTagMask | UInt64(controlSizes.count)
                 controlSizes.append(WeltSize(width: 120, height: 40))

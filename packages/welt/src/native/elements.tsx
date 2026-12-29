@@ -172,6 +172,8 @@ export function Button(props: ButtonProps) {
 }
 
 export interface PickerProps extends CommonProps {
+  /** Disable both menu and segmented pickers. */
+  disabled?: boolean;
   options: readonly string[];
   selectedIndex: number;
   pickerStyle?: "segmented" | "menu";
@@ -183,7 +185,14 @@ export function Picker(props: PickerProps) {
 }
 
 export interface DatePickerProps extends CommonProps {
-  value: number; // epoch ms
+  /** Milliseconds since the epoch, or null for an empty picker. */
+  value: number | null;
+  /** Earliest allowed timestamp in milliseconds. */
+  min?: number;
+  /** Latest allowed timestamp in milliseconds. */
+  max?: number;
+  /** Prevent changes to the date. */
+  disabled?: boolean;
   mode?: "date" | "time" | "dateAndTime";
   pickerStyle?: "compact" | "inline" | "wheels";
   onValueChange?: (timestamp: number) => void;

@@ -635,6 +635,8 @@ public final class WeltMenuView: UIButton, WeltNodeView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    private var menuItems: NSArray?
+
     public func configure(title: String, icon: String?, variant: String, items: [[String: Any]], disabled: Bool) {
         var cfg = WeltLiquidGlass.makeButtonConfiguration(variant: variant)
         cfg.title = title
@@ -645,6 +647,8 @@ public final class WeltMenuView: UIButton, WeltNodeView {
         self.configuration = cfg
         self.isEnabled = !disabled
         self.accessibilityLabel = title
+        guard menuItems?.isEqual(to: items) != true else { return }
+        menuItems = items as NSArray
         self.menu = UIMenu(title: "", children: buildUIMenuElements(items) { [weak self] id, t, idx in
             guard let self else { return }
             let idEsc = id.replacingOccurrences(of: "\"", with: "\\\"")

@@ -459,6 +459,9 @@ export function controlProps(tag: string, p: Props, out: Props) {
     const type = inputType(p);
     const [kind, defaults] = inputs[type]!;
     Object.assign(out, defaults);
+    if (kind === K.DatePicker) {
+      for (const key of ["min", "max"]) if (p[key] != null) out[key] = timestamp(type, String(p[key]));
+    }
     if (kind === K.Button) out.title = String(p.value ?? p.defaultValue ?? "");
     if (type === "number" && Number.isInteger(Number(p.step)) && Number(p.step) > 0 && Number(p.min) >= 0)
       out.keyboardType = "number";

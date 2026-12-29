@@ -811,8 +811,9 @@ public final class WeltPicker: UIView, WeltNodeView {
     private var segmented: UISegmentedControl?
     private var menuButton: UIButton?
 
-    public func configure(options: [String], selectedIndex: Int, mode: String) {
-        let clamped = options.isEmpty ? 0 : max(0, min(options.count - 1, selectedIndex))
+    public func configure(options: [String], selectedIndex: Int, mode: String, disabled: Bool = false) {
+        let clamped = options.isEmpty ? -1 : max(-1, min(options.count - 1, selectedIndex))
+        let selectionChanged = clamped != self.selectedIndex
         let modeChanged = self.mode != mode
         let optionsChanged = self.options != options
         self.options = options
@@ -827,39 +828,44 @@ public final class WeltPicker: UIView, WeltNodeView {
                 cfg.indicator = .popup
                 b.configuration = cfg
                 b.showsMenuAsPrimaryAction = true
-                b.changesSelectionAsPrimaryAction = true
                 addSubview(b)
                 return b
             }()
             btn.isHidden = false
+            btn.isEnabled = !disabled && !options.isEmpty
+            guard menuButton == nil || modeChanged || optionsChanged || selectionChanged else { return }
             menuButton = btn
             let actions = options.enumerated().map { idx, label in
                 UIAction(title: label, state: idx == clamped ? .on : .off) { [weak self] _ in
                     guard let self else { return }
-                    self.selectedIndex = idx
                     let escaped = label.replacingOccurrences(of: "\"", with: "\\\"")
                     self.weltEmit?(self.weltSlot, self.weltGen, "change", "{\"index\":\(idx),\"value\":\"\(escaped)\"}")
                 }
             }
-            btn.menu = UIMenu(children: actions)
-            if clamped < options.count {
-                btn.configuration?.title = options[clamped]
-            }
+            btn.changesSelectionAsPrimaryAction = false
+            btn.menu = actions.isEmpty ? nil : UIMenu(children: actions)
+            if clamped >= 0 { btn.changesSelectionAsPrimaryAction = true }
+            btn.configuration?.title = clamped < 0 ? options.first ?? "—" : options[clamped]
+            btn.configuration?.baseForegroundColor = clamped < 0 ? .secondaryLabel : nil
         } else {
             menuButton?.isHidden = true
             if segmented == nil || modeChanged || optionsChanged {
                 segmented?.removeFromSuperview()
-                let seg = UISegmentedControl(items: options)
+                let seg = UISegmentedControl(items: options.isEmpty ? ["—"] : options)
                 seg.addTarget(self, action: #selector(handleSegmentChanged(_:)), for: .valueChanged)
                 addSubview(seg)
                 segmented = seg
             }
             segmented?.isHidden = false
-            if !options.isEmpty {
-                segmented?.selectedSegmentIndex = clamped
-            }
+            segmented?.isEnabled = !disabled && !options.isEmpty
+            segmented?.selectedSegmentIndex = clamped
         }
         setNeedsLayout()
+    }
+
+    public override func sizeThatFits(_ size: CGSize) -> CGSize {
+        if mode == "menu" { return menuButton?.sizeThatFits(size) ?? .zero }
+        return segmented?.intrinsicContentSize ?? .zero
     }
 
     @objc private func handleSegmentChanged(_ sender: UISegmentedControl) {
@@ -878,6 +884,73 @@ public final class WeltPicker: UIView, WeltNodeView {
 }
 
 // MARK: - DatePicker
+
+final class WeltDateControl: UIView, WeltNodeView {
+    var weltSlot: UInt32 = 0
+    var weltGen: UInt32 = 0
+    var weltEmit: WeltEventEmitter?
+    let picker = WeltDatePicker(frame: .zero)
+    let choose = UIButton(type: .system)
+    var onSizeChange: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        choose.configuration = .gray()
+        choose.addTarget(self, action: #selector(selectDate), for: .touchUpInside)
+        picker.weltEmit = { [weak self] _, _, name, payload in
+            guard let self else { return }
+            self.weltEmit?(self.weltSlot, self.weltGen, name, payload)
+        }
+        addSubview(picker)
+        addSubview(choose)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func configure(timestampMs: Double?, mode: String?, style: String?, disabled: Bool, min: Double?, max: Double?) {
+        picker.minimumDate = nil
+        picker.maximumDate = nil
+        picker.configure(timestampMs: timestampMs, mode: mode, style: style)
+        if let min, min.isFinite { picker.minimumDate = Date(timeIntervalSince1970: min / 1000) }
+        if let max, max.isFinite, max >= (min ?? max) { picker.maximumDate = Date(timeIntervalSince1970: max / 1000) }
+        picker.isEnabled = !disabled
+        choose.isEnabled = !disabled
+        choose.configuration?.title = datePrompts[mode ?? "date"] ?? datePrompts["date"]
+        picker.isHidden = timestampMs == nil && picker.preferredDatePickerStyle == .compact
+        choose.isHidden = !picker.isHidden
+    }
+
+    @objc func selectDate() {
+        guard choose.isEnabled, !choose.isHidden else { return }
+        var date = Date()
+        if picker.datePickerMode == .time {
+            let calendar = Calendar.current
+            var parts = calendar.dateComponents([.hour,.minute], from: date)
+            parts.year = 1970
+            parts.month = 1
+            parts.day = 1
+            date = calendar.date(from: parts) ?? date
+        }
+        if let lower = picker.minimumDate { date = max(date, lower) }
+        if let upper = picker.maximumDate { date = min(date, upper) }
+        picker.date = date
+        choose.isHidden = true
+        picker.isHidden = false
+        onSizeChange?()
+        picker.handleDateChange()
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        choose.isHidden ? picker.sizeThatFits(size) : choose.sizeThatFits(size)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        choose.frame = bounds
+        picker.frame = bounds
+    }
+}
 
 public final class WeltDatePicker: UIDatePicker, WeltNodeView {
     public var weltSlot: UInt32 = 0
@@ -913,7 +986,7 @@ public final class WeltDatePicker: UIDatePicker, WeltNodeView {
         }
     }
 
-    @objc private func handleDateChange() {
+    @objc fileprivate func handleDateChange() {
         let ms = date.timeIntervalSince1970 * 1000.0
         weltEmit?(weltSlot, weltGen, "change", "{\"timestamp\":\(ms)}")
     }

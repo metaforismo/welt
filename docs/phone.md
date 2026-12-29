@@ -93,9 +93,18 @@ A failed submission keeps the fields in place. The error page's retry callback s
 Do not remove the Origin header in a proxy in front of Welt.
 Welt uses it to reject cross-site forms even when the request includes the phone app header.
 
-### Saved pages
+## Offline
+Release builds include static pages with their data. If a refresh fails, the phone keeps showing the saved page and the last update time.
+“Offline” means the server was unreachable. “Could not update” means it returned unusable data. Returning to the page retries either failure.
+Call `useOffline()` in a page or layout to replace the message. On the web it reports browser connectivity without a save time.
 
-Release builds include the answers for static pages with loaders.
-For offline use the phone saves successful answers up to 1 MB when the server marks them shareable and either sends a positive `max-age` or the page exports `const phoneCache = true`.
-Requests with cookies or authorization, responses that set cookies or vary by credentials or `*`, failed deferred values and answers marked `private`, `no-cache` or `no-store` are never saved by the phone store.
-Send `Cache-Control: no-store` to opt out even when the page enables caching.
+```tsx
+import { useOffline } from "welt";
+export function Status() {
+  const { offline, savedAt } = useOffline();
+  return <small>{offline ? "Offline" : savedAt ? "Could not update" : ""}</small>;
+}
+```
+
+The phone saves shareable answers up to 1 MB with a positive `max-age` or `export const phoneCache = true`. It skips session data and honors `Cache-Control: no-store`.
+Raise `export const phoneData = 2` when older apps can no longer read the page or layout data. Set `phone.appStoreId` to show an Update button.

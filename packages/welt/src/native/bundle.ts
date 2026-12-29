@@ -4,7 +4,8 @@ import { createSwiftVitePlugin } from "./swift-bridge.js";
 
 export interface PhoneBundleOptions {
   /** File that starts the app. */
-  readonly entry: string;
+  readonly entry?: string;
+  readonly app?: string;
   /** Where the single script is written. */
   readonly outFile: string;
   readonly minify?: boolean;
@@ -20,7 +21,9 @@ export interface PhoneBundleOptions {
  */
 export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFile: string; bytes: number }> {
   const { build } = await import("vite");
-  const entry = resolve(options.entry);
+  if (!!options.entry === !!options.app) throw new Error("Specify exactly one of entry or app.");
+  const plugin = options.app ? await import("./app-plugin.js") : undefined;
+  const entry = plugin ? plugin.PHONE_APP : resolve(options.entry!);
   const outFile = resolve(options.outFile);
   const node = options.target === "node";
   const mode = options.minify ? "production" : "development";
@@ -29,10 +32,10 @@ export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFil
     configFile: false,
     envFile: false,
     publicDir: false,
-    root: options.root ? resolve(options.root) : dirname(entry),
+    root: options.app ? resolve(options.app) : options.root ? resolve(options.root) : dirname(entry),
     mode,
     logLevel: "error",
-    plugins: [createSwiftVitePlugin()],
+    plugins: [createSwiftVitePlugin(), plugin?.phoneAppPlugin(options.app!)],
     // One React, also when the entry lies outside the project that has it.
     resolve: { dedupe: ["react", "react-reconciler", "scheduler"] },
     define: node ? {} : { "process.env.NODE_ENV": JSON.stringify(mode) },

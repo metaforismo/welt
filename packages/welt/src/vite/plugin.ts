@@ -18,6 +18,7 @@ export const VIRTUAL_REFRESH_PATH = "/@welt-refresh";
 
 const RESOLVED_CLIENT_ENTRY = "\0virtual:welt/client-entry";
 const RESOLVED_SERVER_ENTRY = "\0virtual:welt/server-entry";
+export const EMPTY_MARKER = "\0virtual:welt/empty-marker";
 const RESOLVED_REFRESH = "\0welt-refresh";
 
 export interface WeltPluginState {
@@ -143,6 +144,18 @@ export function createHandler(options = {}) {
 `;
 }
 
+export function platformImport(id: string, importer: string | undefined, platform: "web" | "ios") {
+  if (!importer || !id.startsWith(".") || importer.includes("/node_modules/")) return;
+  const base = resolve(dirname(importer), id.replace(/\.[jt]sx?$/, ""));
+  const variants = platform === "ios" ? ["ios", "native"] : ["web"];
+  for (const variant of variants) {
+    for (const ext of ["tsx", "ts", "jsx", "js"]) {
+      const candidate = base + "." + variant + "." + ext;
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+}
+
 export function createWeltPlugins(
   config: ResolvedWeltConfig,
   state: WeltPluginState,
@@ -241,6 +254,16 @@ export function createWeltPlugins(
       if (id === VIRTUAL_SERVER_ENTRY) return RESOLVED_SERVER_ENTRY;
       if (id === VIRTUAL_REFRESH_PATH) return RESOLVED_REFRESH;
 
+      const client = this.environment?.name === "client";
+      if (id === "server-only" && !client) return EMPTY_MARKER;
+      if (id === "client-only") {
+        if (client) return EMPTY_MARKER;
+        this.error('Client-only module "client-only" cannot be imported into server code.');
+      }
+      if (id.startsWith(".") && /\.(native|ios)(\.[jt]sx?)?$/.test(id)) {
+        this.error("Phone-only import on web: " + id);
+      }
+
       // Hard-block server-only imports in the client environment.
       if (this.environment?.name === "client" && isServerOnlySpecifier(id)) {
         // Note: legitimate imports inside route loaders were already stripped in `transform`.
@@ -249,10 +272,11 @@ export function createWeltPlugins(
           `[WELT_ERR_SERVER_LEAK] Server-only module "${id}" cannot be imported into client code${importer ? ` (from ${importer})` : ""}. Move it into a loader, action, or *.server.ts file.`,
         );
       }
-      return null;
+      return platformImport(id, importer, "web") ?? null;
     },
 
     load(id) {
+      if (id === EMPTY_MARKER) return "export {};";
       if (id === RESOLVED_CLIENT_ENTRY) {
         state.zeroJsRouteIds.clear();
         for (const z of detectZeroJsRoutes(absRoot, state.tree)) {

@@ -59,7 +59,31 @@ async function loadRoutesConfig(absFile: string, absRoot: string): Promise<reado
   return raw as readonly RouteConfigNode[];
 }
 
-export async function discoverRouteTree(config: ResolvedWeltConfig): Promise<RouteTree> {
+type Platform = "web" | "ios";
+
+export function pickPlatformFiles(files: readonly FileEntry[], platform: Platform): FileEntry[] {
+  if (!files.some(entry => /\.(ios|native|web)\.[jt]sx?$/.test(entry.relativePath))) return [...files];
+  const priority = platform === "ios" ? ["ios", "native", ""] : ["web", ""];
+  const chosen = new Map<string, { rank: number; entry: FileEntry }>();
+  for (const entry of files) {
+    const path = entry.relativePath;
+    const match = /(?:\.(ios|native|web))?(\.[jt]sx?)$/.exec(path);
+    const rank = priority.indexOf(match?.[1] ?? "");
+    if (rank < 0) continue;
+    const stem = match ? path.slice(0, match.index) : path;
+    const previous = chosen.get(stem);
+    if (!previous || rank < previous.rank) {
+      const relativePath = match?.[1] ? stem + match[2] : path;
+      chosen.set(stem, { rank, entry: { relativePath, file: entry.file } });
+    }
+  }
+  return Array.from(chosen.values(), ({ entry }) => entry);
+}
+
+export async function discoverRouteTree(
+  config: ResolvedWeltConfig,
+  options: { platform?: Platform } = {},
+): Promise<RouteTree> {
   const absRoot = resolve(config.root);
   const absRoutesDir = resolve(absRoot, config.routesDir);
   const configFile = ROUTES_CONFIG_FILES.map((f) => resolve(absRoot, f)).find((p) =>
@@ -91,7 +115,7 @@ export async function discoverRouteTree(config: ResolvedWeltConfig): Promise<Rou
   }
 
   const files = walkRouteFiles(absRoutesDir, absRoot);
-  return compileFromFiles(files, {
+  return compileFromFiles(pickPlatformFiles(files, options.platform ?? "web"), {
     rootDir: config.routesDir,
     defaultMode: config.web.defaultRenderMode,
   });

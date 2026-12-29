@@ -1,0 +1,74 @@
+{
+  "products": [
+    {
+      "slug": "goodyear-boot",
+      "category": "boots",
+      "priceCents": 29000,
+      "stock": 8,
+      "image": "/api/og/goodyear-boot",
+      "en": {
+        "name": "Goodyear Welt Boot",
+        "summary": "Hand-stitched full-grain calfskin with replaceable leather sole.",
+        "description": "Built on a cork-filled footbed with a 360-degree storm welt for wet weather and decades of resoles."
+      },
+      "it": {
+        "name": "Stivale Guardolo Goodyear",
+        "summary": "Vitello pieno fiore cucito a mano con suola in cuoio risuolabile.",
+        "description": "Costruito su sottopiede in sughero con guardolo a 360 gradi resistente alla pioggia e pensato per durare decenni."
+      }
+    },
+    {
+      "slug": "cordwain-belt",
+      "category": "leather",
+      "priceCents": 9500,
+      "stock": 14,
+      "image": "/api/og/cordwain-belt",
+      "en": {
+        "name": "Bridle Leather Belt",
+        "summary": "Vegetable-tanned strap with solid cast brass buckle.",
+        "description": "Cut from a single 4 mm English bridle bend, hand-burnished edges, and solid brass hardware."
+      },
+      "it": {
+        "name": "Cintura in Cuoio Briglia",
+        "summary": "Fascia conciata al vegetale con fibbia in ottone massiccio.",
+        "description": "Tagliata da un unico groppone da 4 mm, bordi lissati a mano e minuteria in ottone fuso."
+      }
+    },
+    {
+      "slug": "waxed-canvas-tote",
+      "category": "bags",
+      "priceCents": 14500,
+      "stock": 5,
+      "image": "/api/og/waxed-canvas-tote",
+      "en": {
+        "name": "Waxed Canvas Workshop Tote",
+        "summary": "18 oz dry-waxed cotton twill with copper rivets.",
+        "description": "Stands upright on the workbench, sheds rain, and carries a 16-inch laptop plus tools."
+      },
+      "it": {
+        "name": "Borsa da Laboratorio Cerata",
+        "summary": "Tela di cotone cerata da 18 oz con rivetti in rame.",
+        "description": "Sta in piedi sul banco, respinge la pioggia e ospita un portatile da 16 pollici."
+      }
+    },
+    {
+      "slug": "cedar-shoe-trees",
+      "category": "care",
+      "priceCents": 4800,
+      "stock": 22,
+      "image": "/api/og/cedar-shoe-trees",
+      "en": {
+        "name": "Aromatic Cedar Shoe Trees",
+        "summary": "Split-toe red cedar blocks that absorb moisture overnight.",
+        "description": "Unfinished eastern red cedar keeps creases flat and dries linings naturally after wear."
+      },
+      "it": {
+        "name": "Tendiscarpe in Cedro",
+        "summary": "Legno di cedro rosso non trattato che assorbe l'umidità.",
+        "description": "Mantiene la forma della tomaia e asciuga la fodera in modo naturale dopo l'uso."
+      }
+    }
+  ],
+  "carts": {},
+  "uploads": []
+}

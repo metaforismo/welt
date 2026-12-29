@@ -12,10 +12,12 @@
     "typecheck": "tsc --noEmit",
     "test:web": "node --test test/web/*.test.mjs",
     "test:web:browser": "node --test test/web/browser.e2e.mjs",
+    "test:shop": "node --test examples/shop/test/shop.test.mjs",
     "bench:web:size": "node bench/web/size.mjs",
     "bench:web:zero-js": "node bench/web/zero-js.mjs",
     "bench:web:build": "node bench/web/build.mjs",
-    "bench:web:hmr": "node bench/web/hmr.mjs"
+    "bench:web:hmr": "node bench/web/hmr.mjs",
+    "bench:web:shop": "node bench/web/shop.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

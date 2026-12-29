@@ -176,6 +176,7 @@ export interface SimulatorSession {
   describe(): SimulatorScreenDescription;
   tap(target: string | { readonly x: number; readonly y: number }): SimulatorActionResult;
   type(text: string, target?: string): SimulatorActionResult;
+  enter(): SimulatorActionResult;
   scroll(deltaY: number, options?: { readonly target?: string; readonly deltaX?: number }): SimulatorActionResult;
   picture(scale?: number): Uint8Array;
   frames(): SimulatorFrameEntry[];
@@ -613,6 +614,7 @@ export async function createSimulatorSession(
           if (argB === 0xffff_ffff) n.styleId = 0;
           else if (argB !== 0) n.styleId = argB;
           const patch = decodeBinaryProps(payload);
+          if (patch.focused === true) focusedSlot = slot;
           for (const [k, v] of Object.entries(patch)) {
             if (v === null) delete n.props[k];
             else n.props[k] = v;
@@ -1589,8 +1591,11 @@ export async function createSimulatorSession(
       const n = findTarget(target);
       if (!n) return { ok: false, targetSlot: null, reason: `No element matching ${JSON.stringify(target)}` };
       if (n.kind === WireElementKind.TextField || n.kind === WireElementKind.TextArea || n.kind === WireElementKind.SearchField) {
+        if (n.props.disabled) return { ok:false, targetSlot:null, reason:"Disabled field" };
+        const previous = focusedSlot === null ? undefined : nodes.get(focusedSlot);
+        if (previous && previous !== n) mounted.dispatchEvent(previous.slot,previous.gen,"blur","{}");
         focusedSlot = n.slot;
-        mounted.dispatchEvent(n.slot, n.gen, "focus", "{}");
+        if (previous !== n) mounted.dispatchEvent(n.slot, n.gen, "focus", "{}");
       } else if (n.kind === WireElementKind.Switch) {
         const nextVal = !Boolean(n.props["value"]);
         mounted.dispatchEvent(n.slot, n.gen, "change", JSON.stringify({ value: nextVal }));
@@ -1623,6 +1628,14 @@ export async function createSimulatorSession(
       }
       runLayout();
       return { ok: true, targetSlot: n.slot };
+    },
+
+    enter(): SimulatorActionResult {
+      const field = focusedSlot === null ? undefined : nodes.get(focusedSlot);
+      if (!field) return { ok:false, targetSlot:null, reason:"No focused field" };
+      mounted.dispatchEvent(field.slot,field.gen,"submit","{}");
+      runLayout();
+      return { ok:true, targetSlot:field.slot };
     },
 
     type(text, target): SimulatorActionResult {

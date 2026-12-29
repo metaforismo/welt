@@ -46,7 +46,7 @@ export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
   figcaption: { htmlTag: "figcaption", kind: WireElementKind.Text, note: "Caption text" },
   p: { htmlTag: "p", block: true, kind: WireElementKind.Text, note: "Paragraph UILabel" },
   span: { htmlTag: "span", kind: WireElementKind.Text, note: "Inline text span" },
-  label: { htmlTag: "label", kind: WireElementKind.Text, note: "Label text" },
+  label: { htmlTag: "label", kind: WireElementKind.Pressable, note: "Label text" },
   small: { htmlTag: "small", kind: WireElementKind.Text, defaultStyle: { fontSize: 13 }, note: "Small text" },
   strong: { htmlTag: "strong", kind: WireElementKind.Text, defaultStyle: { fontWeight: 700 }, note: "Bold text" },
   b: { htmlTag: "b", kind: WireElementKind.Text, defaultStyle: { fontWeight: 700 }, note: "Bold text" },
@@ -60,6 +60,10 @@ export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
   input: { htmlTag: "input", kind: WireElementKind.TextField, note: "Maps by type: checkbox->Switch, range->Slider, date/time->DatePicker, else TextField" },
   textarea: { htmlTag: "textarea", kind: WireElementKind.TextArea, note: "Native UITextView" },
   select: { htmlTag: "select", kind: WireElementKind.Picker, note: "Native Picker control" },
+  option: { htmlTag: "option", kind: WireElementKind.Text, note: "Picker item" },
+  optgroup: { htmlTag: "optgroup", kind: WireElementKind.View, note: "Picker group" },
+  fieldset: { htmlTag: "fieldset", kind: WireElementKind.View, defaultRole: "group", note: "Control group" },
+  legend: { htmlTag: "legend", kind: WireElementKind.Text, defaultStyle: { fontWeight: 600 }, note: "Group name" },
   table: { htmlTag: "table", kind: WireElementKind.View, defaultRole: "table", note: "HTML table" },
   caption: { htmlTag: "caption", kind: WireElementKind.Text, note: "HTML caption" },
   thead: { htmlTag: "thead", kind: WireElementKind.View, note: "HTML thead" },
@@ -170,6 +174,7 @@ export function click(node: NativeNodeInstance, payload: Props): boolean {
   if (summary && !event.defaultPrevented) summary.toggle?.();
   const link = path.find(item => item.tag === "a");
   if (link && !event.defaultPrevented) follow(link);
+  if (!event.defaultPrevented) path.find(item => item.activate)?.activate?.();
   return true;
 }
 
@@ -238,6 +243,7 @@ function declarations(tag: string, props: Props): WeltStyleObject {
   if ((tag === "td" || tag === "th") && typeof props.colSpan === "number") {
     result.flexGrow = Math.max(1, Math.trunc(props.colSpan));
   }
+  if (tag === "textarea") result.height = 22 * (Number(props.rows) > 0 ? Number(props.rows) : 2);
   const raw = props.style;
   if (Array.isArray(raw)) {
     for (const item of raw.flat(4)) if (item && typeof item === "object") Object.assign(result,item);
@@ -371,4 +377,391 @@ export function listRows(list: NativeNodeInstance) {
     number += reversed ? -1 : 1;
     return { row, marker, label: contentLabel(row), position: (index+1) + " of " + rows.length };
   });
+}
+
+type Node = NativeNodeInstance;
+const K = WireElementKind;
+const inputs: Record<string, [WireElementKindValue, Props, string?]> = {
+  text: [K.TextField, {}],
+  email: [
+    K.TextField,
+    { keyboardType: "email", autocapitalize: "none", autocorrect: false, contentType: "email" },
+  ],
+  password: [K.TextField, { secure: true, autocorrect: false, contentType: "password" }],
+  search: [K.TextField, { returnKeyType: "search" }],
+  tel: [K.TextField, { keyboardType: "phone", contentType: "telephone" }],
+  url: [K.TextField, { keyboardType: "url", autocapitalize: "none", autocorrect: false }],
+  number: [K.TextField, { keyboardType: "decimal" }],
+  checkbox: [K.Switch, {}, "switch"],
+  radio: [K.Pressable, {}, "radio"],
+  range: [K.Slider, {}, "adjustable"],
+  date: [K.DatePicker, { mode: "date" }],
+  time: [K.DatePicker, { mode: "time" }],
+  "datetime-local": [K.DatePicker, { mode: "dateAndTime" }],
+  color: [K.ColorPicker, { supportsAlpha: false }],
+  hidden: [K.View, {}],
+  file: [K.View, {}],
+  image: [K.Button, {}, "button"],
+  reset: [K.Button, {}, "button"],
+  submit: [K.Button, {}, "button"],
+  button: [K.Button, {}, "button"],
+};
+const completion: Record<string, string> = {
+  email: "email",
+  tel: "telephone",
+  name: "name",
+  "given-name": "givenName",
+  "family-name": "familyName",
+  username: "username",
+  "current-password": "password",
+  "new-password": "newPassword",
+  "one-time-code": "oneTimeCode",
+  "street-address": "fullStreetAddress",
+  "postal-code": "postalCode",
+  "address-level2": "addressCity",
+  "country-name": "countryName",
+  organization: "organizationName",
+  "cc-number": "creditCardNumber",
+  url: "url",
+};
+function inputType(p: Props) {
+  const type = String(p.type ?? "text").toLowerCase();
+  return Object.hasOwn(inputs, type) ? type : "text";
+}
+export function inputKind(p: Props) {
+  const [kind, , defaultRole] = inputs[inputType(p)]!;
+  return { kind, defaultRole };
+}
+export function invisible(tag: string, p: Props) {
+  return !!p.hidden || (tag === "input" && ["file", "hidden"].includes(inputType(p)));
+}
+export function controlProps(tag: string, p: Props, out: Props) {
+  if (tag === "input") {
+    const type = inputType(p);
+    const [kind, defaults] = inputs[type]!;
+    Object.assign(out, defaults);
+    if (kind === K.Button) out.title = String(p.value ?? p.defaultValue ?? "");
+    if (type === "number" && Number.isInteger(Number(p.step)) && Number(p.step) > 0 && Number(p.min) >= 0)
+      out.keyboardType = "number";
+    if (type === "range")
+      Object.assign(out, { min: Number(p.min ?? 0), max: Number(p.max ?? 100), step: Number(p.step ?? 1) });
+  }
+  if (tag !== "input" && tag !== "textarea" && tag !== "select") return;
+  // These are reconciled against instance state, including refused edits.
+  for (const key of ["value", "checked", "defaultValue", "defaultChecked", "disabled"]) delete out[key];
+  if (p.autoComplete != null)
+    out.contentType = Object.hasOwn(completion, String(p.autoComplete))
+      ? completion[String(p.autoComplete)]
+      : "none";
+  if (p.inputMode)
+    out.keyboardType = p.inputMode === "tel" ? "phone" : p.inputMode === "numeric" ? "number" : p.inputMode;
+  if (p.enterKeyHint) out.returnKeyType = p.enterKeyHint;
+}
+
+function localString(type: string, date: Date) {
+  if (!Number.isFinite(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day =
+    String(date.getFullYear()).padStart(4, "0") + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+  const time = pad(date.getHours()) + ":" + pad(date.getMinutes());
+  return type === "date" ? day : type === "time" ? time : day + "T" + time;
+}
+function timestamp(type: string, value: string) {
+  if (!value) return null;
+  const date = new Date(type === "time" ? "1970-01-01T" + value : type === "date" ? value + "T00:00" : value);
+  return localString(type, date) === value ? date.getTime() : null;
+}
+function typeOf(n: Node) {
+  if (n.tag === "input") return inputType(n.props);
+  return n.tag === "button" ? String(n.props.type ?? "submit").toLowerCase() : n.tag;
+}
+function normalize(n: Node, raw: unknown) {
+  const value = String(raw ?? "");
+  if (n.kind === K.DatePicker) return timestamp(typeOf(n), value) === null ? "" : value;
+  if (n.kind === K.ColorPicker) return /^#[a-f0-9]{6}$/i.test(value) ? value.toLowerCase() : "#000000";
+  if (n.kind === K.Slider) {
+    const min = Number(n.props.min ?? 0),
+      max = Number(n.props.max ?? 100);
+    return String(Math.max(min, Math.min(max, value && Number.isFinite(+value) ? +value : (min + max) / 2)));
+  }
+  const limit = Number(n.props.maxLength);
+  return limit >= 0 && (n.kind === K.TextField || n.kind === K.TextArea) ? value.slice(0, limit) : value;
+}
+function ancestor(n: Node, tag: string): Node | undefined {
+  for (let p = n.parent; p; p = p.parent) if (p.tag === tag) return p;
+}
+function* walk(nodes: Node[]): Generator<Node> {
+  const stack = nodes.slice().reverse();
+  while (stack.length) {
+    const n = stack.pop()!;
+    yield n;
+    for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]!);
+  }
+}
+function options(n: Node) {
+  return [...walk(n.children)]
+    .filter((child) => child.tag === "option")
+    .map((child) => {
+      const label = contentLabel(child);
+      return { label, value: String(child.props.value ?? label) };
+    });
+}
+function checkable(n: Node) {
+  return n.tag === "input" && (n.kind === K.Switch || n.kind === K.Pressable);
+}
+function target(n: Node) {
+  const type = typeOf(n),
+    p = n.props;
+  const value = normalize(n, p.value ?? n.fieldValue ?? p.defaultValue ?? (checkable(n) ? "on" : ""));
+  const checked = checkable(n) && Boolean(p.checked ?? n.fieldChecked ?? p.defaultChecked);
+  const valueAsNumber =
+    n.kind === K.DatePicker
+      ? (timestamp(type, value) ?? NaN)
+      : (type === "number" || type === "range") && value
+        ? Number(value)
+        : NaN;
+  return { value, checked, type, name: String(p.name ?? ""), valueAsNumber };
+}
+function eventFor(n: Node, extra: Props = {}) {
+  const currentTarget = controls.has(n.tag) ? target(n) : n.props;
+  return {
+    ...extra,
+    target: currentTarget,
+    currentTarget,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  };
+}
+function disabled(n: Node) {
+  for (let p: Node | null = n; p; p = p.parent)
+    if ((p === n || p.tag === "fieldset") && p.props.disabled) return true;
+  return false;
+}
+type Send = (n: Node, props: Props) => void;
+function group(n: Node, roots: Node[]) {
+  const form = ancestor(n, "form");
+  return [...walk(form?.children ?? roots)].filter(
+    (item) =>
+      item.tag === "input" &&
+      typeOf(item) === "radio" &&
+      (item === n || (n.props.name && item.props.name === n.props.name)) &&
+      ancestor(item, "form") === form,
+  );
+}
+function syncField(n: Node, send: Send, force = false) {
+  const p = n.props;
+  const patch: Props = { disabled: disabled(n) };
+  if (n.tag === "select") {
+    const items = options(n);
+    const i = items.findIndex((o) => o.value === String(p.value ?? n.fieldValue ?? p.defaultValue));
+    patch.options = items.map((o) => o.label);
+    patch.selectedIndex = Math.max(i, 0);
+    patch.pickerStyle = "menu";
+    n.fieldValue = items[Math.max(i, 0)]?.value ?? "";
+  }
+  const { value, checked } = target(n);
+  n.fieldValue = value;
+  n.fieldChecked = checked;
+  if (checkable(n)) {
+    patch.checked = checked;
+    if (n.kind === K.Switch) patch.value = checked;
+    else Object.assign(patch, { selected: checked, icon: checked ? "largecircle.fill.circle" : "circle" });
+  } else if (n.tag !== "button") {
+    patch.value =
+      n.kind === K.DatePicker ? timestamp(typeOf(n), value) : n.kind === K.Slider ? Number(value) : value;
+  }
+  if (n.fieldLabel) patch.accessibilityLabel = n.fieldLabel;
+  if (n.invalid)
+    patch.accessibilityValue = (value && !p.secure && typeOf(n) !== "password" ? value + ". " : "") + n.invalid;
+  const old = n.fieldPatch ?? {};
+  const diff: Props = {};
+  for (const key of Object.keys(old))
+    if (!(key in patch)) diff[key] = p[key] ?? (key === "accessibilityLabel" ? p["aria-label"] : null) ?? null;
+  for (const [key, v] of Object.entries(patch)) {
+    if (force || JSON.stringify(old[key]) !== JSON.stringify(v)) diff[key] = v;
+  }
+  if (!n.deferred && Object.keys(diff).length) send(n, diff);
+  n.fieldPatch = patch;
+}
+function change(n: Node, data: Props, roots: Node[], send: Send) {
+  if (disabled(n) || (n.props.readOnly && (n.kind === K.TextField || n.kind === K.TextArea))) {
+    syncField(n, send, true);
+    return;
+  }
+  const next = target(n);
+  if (checkable(n)) {
+    next.checked = n.kind === K.Pressable || Boolean(data.value ?? !next.checked);
+    if (n.kind === K.Pressable && target(n).checked) return;
+    if (n.props.checked == null) {
+      if (n.kind === K.Pressable)
+        for (const peer of group(n, roots))
+          if (peer !== n) {
+            if (peer.props.checked) return;
+            peer.fieldChecked = false;
+            syncField(peer, send);
+          }
+      n.fieldChecked = next.checked;
+    }
+  } else {
+    let value = data.value;
+    if (n.kind === K.DatePicker) value = localString(next.type, new Date(Number(data.timestamp ?? value)));
+    if (n.tag === "select") value = options(n)[Number(data.index)]?.value ?? value;
+    next.value = normalize(n, value);
+    if (n.kind === K.DatePicker) next.valueAsNumber = timestamp(next.type, next.value) ?? NaN;
+    if (next.type === "number" || next.type === "range")
+      next.valueAsNumber = next.value ? Number(next.value) : NaN;
+    if (n.props.value == null) n.fieldValue = next.value;
+  }
+  n.invalid = undefined;
+  const event = { ...eventFor(n), target: next, currentTarget: next };
+  if (typeof n.props.onInput === "function") n.props.onInput(event);
+  if (typeof n.props.onChange === "function") n.props.onChange(event);
+  syncField(n, send, true);
+}
+
+const messages = {
+  required: "Fill in this field.",
+  email: "Enter an email address.",
+  url: "Enter a URL.",
+  minLength: "Enter a longer value.",
+  min: "Enter a larger value.",
+  max: "Enter a smaller value.",
+  pattern: "Match the requested format.",
+};
+function validation(n: Node, roots: Node[]) {
+  const { value, type, checked, valueAsNumber } = target(n),
+    p = n.props;
+  if (p.readOnly || type === "hidden" || type === "file" || n.tag === "button" || n.kind === K.Button) return;
+  if (
+    p.required &&
+    (type === "radio"
+      ? !group(n, roots).some((item) => target(item).checked)
+      : type === "checkbox"
+        ? !checked
+        : !value)
+  )
+    return messages.required;
+  if (!value) return;
+  if (type === "email" && !/^[^\s@]+@[^\s@]+$/.test(value)) return messages.email;
+  if (type === "url")
+    try {
+      new URL(value);
+    } catch {
+      return messages.url;
+    }
+  if (value.length < Number(p.minLength)) return messages.minLength;
+  const bound = (v: unknown) => (n.kind === K.DatePicker ? (timestamp(type, String(v)) ?? NaN) : Number(v));
+  if (valueAsNumber < bound(p.min)) return messages.min;
+  if (valueAsNumber > bound(p.max)) return messages.max;
+  if (p.pattern != null) {
+    try {
+      if (!new RegExp("^(?:" + String(p.pattern) + ")$", "u").test(value)) return messages.pattern;
+    } catch {
+      /* HTML ignores malformed patterns. */
+    }
+  }
+}
+function submit(form: Node, submitter: Node | undefined, roots: Node[], send: Send) {
+  const pairs: [string, string][] = [];
+  for (const n of walk(form.children)) {
+    if (!controls.has(n.tag) || disabled(n)) continue;
+    const message = !form.props.noValidate && validation(n, roots);
+    if (message) {
+      n.invalid = message;
+      syncField(n, send);
+      send(n, { focused: true });
+      if (typeof n.props.onInvalid === "function") n.props.onInvalid(eventFor(n));
+      return;
+    }
+    const { name, type, value, checked } = target(n);
+    if (!name || (checkable(n) && !checked) || type === "file") continue;
+    if ((n.tag === "button" || n.kind === K.Button) && n !== submitter) continue;
+    pairs.push([name, value]);
+  }
+  const formData = () => ({
+    get: (key: string) => pairs.find(([name]) => name === key)?.[1] ?? null,
+    getAll: (key: string) => pairs.filter(([name]) => name === key).map(([, value]) => value),
+    has: (key: string) => pairs.some(([name]) => name === key),
+    entries: () => pairs.values(),
+  });
+  if (typeof form.props.onSubmit === "function") form.props.onSubmit(eventFor(form, { formData }));
+}
+
+export function fieldEvent(n: Node, name: string, data: Props, roots: Node[], send: Send) {
+  if (name === "change") return change(n, data, roots, send);
+  if (disabled(n)) return;
+  if (name === "submit") {
+    const event = eventFor(n, { key: "Enter" });
+    if (typeof n.props.onKeyDown === "function") n.props.onKeyDown(event);
+    const form = ancestor(n, "form");
+    if (form && n.kind === K.TextField && !event.defaultPrevented) {
+      const button = [...walk(form.children)].find((item) => controls.has(item.tag) && typeOf(item) === "submit");
+      if (!button || !disabled(button)) submit(form, button, roots, send);
+    }
+  } else n.handlers.get(name)?.(eventFor(n, data));
+}
+
+export function syncForms(roots: Node[], send: Send, press: (n: Node) => void) {
+  const fields: Node[] = [],
+    labels: Node[] = [];
+  const ids = new Map<unknown, Node>();
+  for (const n of walk(roots)) {
+    if (n.deferred) continue;
+    if (n.tag === "label") labels.push(n);
+    if (n.tag === "fieldset") {
+      const legend = n.children.find((child) => child.tag === "legend");
+      const label = legend ? contentLabel(legend) : "";
+      if (n.label !== label) {
+        n.label = label;
+        send(n, { accessibilityLabel: label });
+      }
+    }
+    if (!controls.has(n.tag)) continue;
+    if (n.tag === "button" && !ancestor(n, "form") && !ancestor(n, "fieldset")) continue;
+    fields.push(n);
+    n.fieldLabel = undefined;
+    if (n.props.id != null) ids.set(n.props.id, n);
+  }
+  for (const label of labels) {
+    const n =
+      label.props.htmlFor != null
+        ? ids.get(label.props.htmlFor)
+        : [...walk(label.children)].find((item) => controls.has(item.tag));
+    label.activate = undefined;
+    if (!n) continue;
+    if (!n.props["aria-label"] && !n.props.accessibilityLabel) n.fieldLabel = contentLabel(label);
+    label.activate = () => {
+      if (disabled(n)) return;
+      if (checkable(n)) change(n, {}, roots, send);
+      else if (n.kind === K.TextField || n.kind === K.TextArea) send(n, { focused: true });
+    };
+  }
+  // HTML resolves multiple initial checks in document order within each form.
+  const selected = new Map<Node | undefined, Map<string, Node>>();
+  for (const n of fields) {
+    if (typeOf(n) !== "radio" || !n.props.name || !target(n).checked) continue;
+    const owner = ancestor(n, "form");
+    const names = selected.get(owner) ?? new Map<string, Node>();
+    selected.set(owner, names);
+    const name = String(n.props.name);
+    const previous = names.get(name);
+    if (previous?.props.checked) n.fieldChecked = false;
+    else {
+      if (previous) previous.fieldChecked = false;
+      names.set(name, n);
+    }
+  }
+  for (const n of fields) {
+    if (!n.fieldPatch && n.props.autoFocus && !disabled(n)) send(n, { focused: true });
+    syncField(n, send);
+    const form = ancestor(n, "form");
+    n.activate = () => {
+      if (disabled(n)) return;
+      if (checkable(n)) change(n, {}, roots, send);
+      else if (form && ["submit", "image"].includes(typeOf(n))) submit(form, n, roots, send);
+    };
+    if (form && n.tag === "button") press(n);
+  }
 }

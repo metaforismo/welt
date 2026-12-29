@@ -18,7 +18,7 @@ import {
 } from "./wire.js";
 
 import { StyleDependency } from "./css.js";
-import { semanticProps, sourceLocation, listRows, contentLabel, PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
+import { inputKind, invisible, controlProps, syncForms, fieldEvent, semanticProps, sourceLocation, listRows, contentLabel, PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
 export { HTML_ELEMENT_TABLE, type HtmlNativeMapping } from "./html.js";
 
 const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
@@ -205,6 +205,12 @@ export interface NativeNodeInstance {
   value?: string;
   location?: string;
   expanded?: boolean;
+  fieldValue?: string;
+  fieldChecked?: boolean;
+  fieldPatch?: Record<string,unknown>;
+  fieldLabel?: string;
+  invalid?: string;
+  activate?: () => void;
   toggle?: () => void;
   fallback?: NativeNodeInstance;
 }
@@ -266,15 +272,7 @@ function resolveTag(type: string, props: Record<string, unknown>): {
   if (nativeKind !== undefined) return { kind: nativeKind };
 
   const lower = type.toLowerCase();
-  if (lower === "input") {
-    const inputType = String(props["type"] ?? "text").toLowerCase();
-    if (inputType === "checkbox") return { kind: WireElementKind.Switch, defaultRole: "switch" };
-    if (inputType === "range") return { kind: WireElementKind.Slider, defaultRole: "adjustable" };
-    if (inputType === "date" || inputType === "time" || inputType === "datetime-local") {
-      return { kind: WireElementKind.DatePicker };
-    }
-    return { kind: WireElementKind.TextField };
-  }
+  if (lower === "input") return inputKind(props);
   if (lower === "dialog" && props["role"] === "alertdialog") {
     return { kind: WireElementKind.Alert };
   }
@@ -314,6 +312,7 @@ function extractWireProps(
       out[k] = v;
     }
   }
+  controlProps(type,props,out);
   semanticProps(type, props, out);
   return out;
 }
@@ -351,6 +350,12 @@ function tableParent(node: NativeNodeInstance) {
 }
 
 function eventBits(type: string, props: Record<string, unknown>, bits: number, inline: boolean) {
+  if (type === "label") return bits | WireEventBit.press;
+  if (type === "input" || type === "textarea" || type === "select") {
+    const kind = type === "input" ? inputKind(props).kind : undefined;
+    if (kind === WireElementKind.Button || kind === WireElementKind.Pressable) return bits | WireEventBit.press;
+    return bits | WireEventBit.change | WireEventBit.submit;
+  }
   if (type === "dialog") return bits | WireEventBit.dismiss | WireEventBit.cancel;
   if (type === "summary" || (type === "a" && props.href && !inline)) return bits | WireEventBit.press;
   return bits;
@@ -517,6 +522,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       if (node.ornament) container.pool.retire(node.ornament);
       node.ornament = node.column = undefined;
       node.ornamentText = node.label = node.value = undefined;
+      node.fieldPatch = undefined;
       node.deferred = true;
       node.folded = false;
       container.liveBySlot.delete(node.handle.slot);
@@ -628,6 +634,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     const stack = container.rootChildren.slice();
     while (stack.length) {
       const node = stack.pop()!;
+      if (node.tag === "select") continue;
       if (node.tag === "table") {
         for (const row of syncTable(container,node)) stack.push(row);
         continue;
@@ -642,6 +649,12 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       }
       if (node.tag === "ul" || node.tag === "ol") syncList(container,node);
     }
+    syncForms(container.rootChildren,(node,props)=>ensureBuilder(container).updateProps(node.handle,props),node=>{
+      if (!(node.eventMask & WireEventBit.press)) {
+        node.eventMask |= WireEventBit.press;
+        ensureBuilder(container).registerEvents(node.handle,node.eventMask);
+      }
+    });
   }
 
   const paragraphs = new Set<NativeNodeInstance>();
@@ -669,7 +682,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     getChildHostContext(parentCtx, type) {
       const lower = type.toLowerCase();
       const kind = htmlMapping(lower, {})?.kind;
-      return { inDetails: parentCtx.inDetails || type === "details", inText: type === "welt-text" || type === "welt-button" ||
+      return { inDetails: parentCtx.inDetails || type === "details" || type === "select", inText: type === "welt-text" || type === "welt-button" ||
         kind === WireElementKind.Text || (parentCtx.inText && !kind) };
     },
     getPublicInstance(inst) {
@@ -711,7 +724,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         tag: type,
         deferred: context.inDetails || section(type),
         location: type === "ol" || type === "ul" ? sourceLocation(fiber) : undefined,
-        omitted: unsupported || Boolean(props.hidden),
+        omitted: unsupported || invisible(type,props),
         props: { ...props },
         parent: null,
         children: [],
@@ -721,6 +734,8 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         attached: false,
       };
       const style = styles.create(inst, props, currentEnv, styleEpoch, fiber);
+      if (type==="input" && props.type==="file") warn(sourceLocation(fiber),"file","input type=file is unsupported.");
+      if (type==="select" && props.multiple) warn(sourceLocation(fiber),"multiple","select multiple is unsupported.");
       if (props.rowSpan != null && (type === "td" || type === "th")) {
         warn(sourceLocation(fiber), "rowSpan", "rowSpan is unsupported. Use separate rows.");
       }
@@ -897,9 +912,9 @@ export function createHostConfig(): NativeReconcilerHostConfig<
 
       dirty(instance);
       dirty(instance.parent);
-      if (htmlMapping(type, nextProps) && !!instance.omitted !== Boolean(nextProps.hidden)) {
+      if (htmlMapping(type, nextProps) && !!instance.omitted !== invisible(type,nextProps)) {
         const siblings = instance.parent?.children ?? container.rootChildren;
-        instance.omitted = Boolean(nextProps.hidden);
+        instance.omitted = invisible(type,nextProps);
         if (!instance.deferred) {
           if (instance.omitted) b.remove(instance.handle, false);
           else if (!instance.parent || !tableParent(instance.parent)) {
@@ -940,7 +955,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         b.updateProps(instance.handle, diff);
       }
 
-      if (prevProps.style !== nextProps.style || prevProps.colSpan !== nextProps.colSpan) changed.set(instance, fiber);
+      if (prevProps.style !== nextProps.style || prevProps.colSpan !== nextProps.colSpan || prevProps.rows !== nextProps.rows) changed.set(instance, fiber);
 
       // Diff selectable text flag
       if (instance.kind === WireElementKind.Text) {
@@ -1117,7 +1132,8 @@ export function mountNativeApp(
     const handler = node.handlers.get(eventName);
     const htmlClick = eventName === "press" && !!htmlMapping(node.tag, node.props);
     const dismiss = node.tag === "dialog" && (eventName === "dismiss" || eventName === "cancel");
-    if (node.deferred || (!handler && !htmlClick && !dismiss)) return false;
+    const field = ["input","textarea","select"].includes(node.tag) && ["change","focus","blur","submit"].includes(eventName);
+    if (node.deferred || (!handler && !htmlClick && !dismiss && !field)) return false;
     let payload: Record<string, unknown> = {};
     try {
       const parsed: unknown = JSON.parse(payloadJSON);
@@ -1131,6 +1147,8 @@ export function mountNativeApp(
         const event = { currentTarget: node.props, preventDefault() { prevented = true; } };
         if (typeof node.props.onCancel === "function") node.props.onCancel(event);
         if (!prevented && typeof node.props.onClose === "function") node.props.onClose(event);
+      } else if (field) {
+        fieldEvent(node,eventName,payload,container.rootChildren,(item,props)=>ensureBuilder(container).updateProps(item.handle,props));
       } else if (htmlClick) click(node, payload);
       else handler?.(payload);
     };
@@ -1144,6 +1162,9 @@ export function mountNativeApp(
     if (dismiss && node.props.open && container.liveBySlot.get(slot) === node) {
       const b = ensureBuilder(container);
       b.updateProps(node.handle, {open:true});
+    }
+    if (container.builder) {
+      const b = container.builder;
       container.builder = null;
       container.lastError = container.bridge.commit(b.finish());
     }

@@ -540,6 +540,7 @@ public final class WeltTextField: UITextField, UITextFieldDelegate, WeltNodeView
         guard markedTextRange == nil, let prefix = clipped(replacement, keeping: current.utf16.count - range.length) else { return true }
         if !prefix.isEmpty || range.length > 0 {
             text = (current as NSString).replacingCharacters(in: range, with: prefix)
+            placeCaret(range.location + prefix.utf16.count)
             handleEditingChanged()
         }
         return false
@@ -667,6 +668,7 @@ public final class WeltTextArea: UITextView, UITextViewDelegate, WeltNodeView {
         guard markedTextRange == nil, let prefix = clipped(replacement, keeping: current.utf16.count - range.length) else { return true }
         if !prefix.isEmpty || range.length > 0 {
             applyTextValue((current as NSString).replacingCharacters(in: range, with: prefix))
+            placeCaret(range.location + prefix.utf16.count)
             textViewDidChange(self)
         }
         return false

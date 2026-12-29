@@ -10,7 +10,7 @@ private let contentTypes: [String: UITextContentType] = [
     "creditCardNumber": .creditCardNumber, "url": .URL,
 ]
 
-protocol WeltInput: UIView {
+protocol WeltInput: UIView, UITextInput {
     var keyboardType: UIKeyboardType { get set }
     var returnKeyType: UIReturnKeyType { get set }
     var autocapitalizationType: UITextAutocapitalizationType { get set }
@@ -64,6 +64,12 @@ extension WeltInput {
         if textContentType != completion { textContentType = completion }
         maxLength = limit.flatMap { $0 < 0 ? nil : $0 }
         if reload && isFirstResponder { reloadInputViews() }
+    }
+
+    // Setting the text moves the caret to the end. Someone who pastes in the middle goes on typing there.
+    func placeCaret(_ offset: Int) {
+        guard let place = position(from: beginningOfDocument, offset: offset) else { return }
+        selectedTextRange = textRange(from: place, to: place)
     }
 
     // Reserve room for the untouched suffix before truncating a paste.

@@ -67,6 +67,14 @@ final class FieldTests: XCTestCase {
                 XCTAssertFalse(area.textView(area, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: paste))
                 XCTAssertEqual(area.text, "a")
             }
+            // A paste in the middle that is cut short leaves the caret behind what was pasted.
+            s.send(.props(1, ["maxLength": .int32(5), "value": .string("ab")]))
+            let middle = NSRange(location: 1, length: 0)
+            let input: any WeltInput = field ?? area!
+            _ = field?.textField(field!, shouldChangeCharactersIn: middle, replacementString: "xyzw")
+            _ = area?.textView(area!, shouldChangeTextIn: middle, replacementText: "xyzw")
+            XCTAssertEqual(field?.text ?? area?.text, "axyzb")
+            XCTAssertEqual(input.offset(from: input.beginningOfDocument, to: try XCTUnwrap(input.selectedTextRange).start), 4)
         }
     }
 }

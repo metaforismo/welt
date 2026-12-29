@@ -37,6 +37,7 @@ const appHandler = createHandler({
   clientStyles: manifest.clientStyles,
   siteUrl: process.env.SITE_URL ?? ${JSON.stringify(ctx.config.web.siteUrl)},
   maxBodyBytes: ${ctx.config.security.maxBodyBytes},
+  bodyTimeoutMs: ${ctx.config.security.bodyTimeoutMs},
   maxUrlLength: ${ctx.config.security.maxUrlLength},
   csrfProtection: ${ctx.config.security.csrfProtection ? "true" : "false"},
   allowedRedirectOrigins: ${JSON.stringify(ctx.config.security.allowedRedirectOrigins)},
@@ -73,7 +74,13 @@ export async function fetch(request) {
   const url = new URL(request.url);
   const isData = url.searchParams.get("_welt_data") === "1" || request.headers.get("x-welt-data") === "1";
 
-  if (!isData && (request.method === "GET" || request.method === "HEAD") && url.pathname !== "/") {
+  if (
+    !isData &&
+    (request.method === "GET" || request.method === "HEAD") &&
+    url.pathname !== "/" &&
+    url.pathname !== "/sitemap.xml" &&
+    url.pathname !== "/robots.txt"
+  ) {
     const check = resolveSafeStatic(url.pathname);
     if (check.blocked) {
       return new Response(JSON.stringify({ error: "Forbidden path", code: "WELT_ERR_PATH_ESCAPE" }), {

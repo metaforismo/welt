@@ -157,12 +157,18 @@ export async function runCheck(
       });
     }
 
-    // Check internal <Link href="..."> targets against compiled route tree.
+    // Check internal <Link href="..."> targets against compiled route tree and public/ files.
+    const publicDirAbs = resolve(absRoot, config.publicDir);
     for (const link of analysis.linkHrefs) {
       if (!link.href.startsWith("/") || link.href.startsWith("//")) continue;
       const { pathname } = splitUrl(link.href);
       if (pathname === "/sitemap.xml" || pathname === "/robots.txt") continue;
-      if (!pageMatcher.match(pathname) && !apiMatcher.match(pathname)) {
+      const publicCandidate = resolve(publicDirAbs, pathname.replace(/^\/+/, ""));
+      if (
+        !pageMatcher.match(pathname) &&
+        !apiMatcher.match(pathname) &&
+        !existsSync(publicCandidate)
+      ) {
         diagnostics.push({
           code: "WELT_ERR_BROKEN_LINK",
           severity: "error",

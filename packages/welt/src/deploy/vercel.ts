@@ -57,6 +57,7 @@ export const fetchHandler = createHandler({
   clientStyles: manifest.clientStyles,
   siteUrl: process.env.SITE_URL ?? ${JSON.stringify(ctx.config.web.siteUrl)},
   maxBodyBytes: ${ctx.config.security.maxBodyBytes},
+  bodyTimeoutMs: ${ctx.config.security.bodyTimeoutMs},
   maxUrlLength: ${ctx.config.security.maxUrlLength},
   csrfProtection: ${ctx.config.security.csrfProtection ? "true" : "false"},
   allowedRedirectOrigins: ${JSON.stringify(ctx.config.security.allowedRedirectOrigins)},

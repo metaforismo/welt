@@ -21,11 +21,14 @@ import { RouteErrorBoundary, SheetDialog } from "./components.js";
 import {
   ActionDataContext,
   LoaderDataContext,
+  NonceContext,
   OutletContext,
   RouterContext,
   ScreenVisibilityContext,
   type MatchedEntry,
   type NavigateOptions,
+  type NavigationSnapshot,
+  type PendingSubmission,
   type RouterController,
 } from "./context.js";
 import {
@@ -73,9 +76,11 @@ export interface WeltAppProps {
   readonly tree: RouteTree;
   readonly modules: Readonly<Record<string, RouteModule>>;
   readonly lazyModules?: Readonly<Record<string, RouteModuleLoader>>;
+  readonly zeroJsRouteIds?: readonly string[];
   readonly initialPayload: WeltClientPayload;
   readonly isServer?: boolean;
   readonly devMode?: boolean;
+  readonly nonce?: string;
 }
 
 interface ActiveRenderState {
@@ -90,6 +95,14 @@ interface ActiveRenderState {
   };
   readonly error?: { readonly status: number; readonly message: string };
   readonly isNavigating: boolean;
+  readonly pendingLocation?: { readonly pathname: string; readonly search: string; readonly hash: string };
+  readonly pendingSubmission: PendingSubmission | null;
+}
+
+interface SavedFormEntry {
+  readonly key: string;
+  readonly kind: "value" | "checked";
+  readonly value: string | boolean;
 }
 
 declare global {
@@ -100,18 +113,114 @@ declare global {
   }
 }
 
+function mintHistoryKey(): string {
+  return `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function captureFormSnapshot(): readonly SavedFormEntry[] {
+  if (typeof document === "undefined") return [];
+  const entries: SavedFormEntry[] = [];
+  const controls = document.querySelectorAll("input, textarea, select");
+  let anonIdx = 0;
+  for (const el of controls) {
+    if (el instanceof HTMLInputElement) {
+      const t = (el.type || "text").toLowerCase();
+      // Never persist sensitive passwords, hidden tokens, or file inputs in history state.
+      if (t === "password" || t === "file" || t === "hidden" || t === "submit" || t === "button") {
+        continue;
+      }
+      if (el.getAttribute("autocomplete") === "off") continue;
+      const key = el.id ? `#${el.id}` : el.name ? `name:${el.name}:${t === "radio" ? el.value : anonIdx++}` : `idx:${anonIdx++}`;
+      if (t === "checkbox" || t === "radio") {
+        entries.push({ key, kind: "checked", value: el.checked });
+      } else {
+        entries.push({ key, kind: "value", value: el.value });
+      }
+    } else if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+      if (el.getAttribute("autocomplete") === "off") continue;
+      const key = el.id ? `#${el.id}` : el.name ? `name:${el.name}:${anonIdx++}` : `idx:${anonIdx++}`;
+      entries.push({ key, kind: "value", value: el.value });
+    }
+  }
+  return entries;
+}
+
+function restoreFormSnapshot(entries: readonly SavedFormEntry[]): void {
+  if (typeof document === "undefined" || entries.length === 0) return;
+  const byKey = new Map(entries.map((e) => [e.key, e]));
+  const controls = document.querySelectorAll("input, textarea, select");
+  let anonIdx = 0;
+  for (const el of controls) {
+    let key: string | null = null;
+    if (el instanceof HTMLInputElement) {
+      const t = (el.type || "text").toLowerCase();
+      if (t === "password" || t === "file" || t === "hidden" || t === "submit" || t === "button") {
+        continue;
+      }
+      if (el.getAttribute("autocomplete") === "off") continue;
+      key = el.id ? `#${el.id}` : el.name ? `name:${el.name}:${t === "radio" ? el.value : anonIdx++}` : `idx:${anonIdx++}`;
+    } else if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+      if (el.getAttribute("autocomplete") === "off") continue;
+      key = el.id ? `#${el.id}` : el.name ? `name:${el.name}:${anonIdx++}` : `idx:${anonIdx++}`;
+    }
+    if (!key) continue;
+    const saved = byKey.get(key);
+    if (!saved) continue;
+
+    if (saved.kind === "checked" && el instanceof HTMLInputElement && typeof saved.value === "boolean") {
+      if (el.checked !== saved.value) {
+        el.checked = saved.value;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    } else if (
+      saved.kind === "value" &&
+      typeof saved.value === "string" &&
+      (el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        el instanceof HTMLSelectElement)
+    ) {
+      if (el.value !== saved.value) {
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")?.set;
+        if (setter) setter.call(el, saved.value);
+        else el.value = saved.value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+  }
+}
+
 export function WeltApp({
   tree,
   modules,
   lazyModules,
+  zeroJsRouteIds,
   initialPayload,
   isServer = false,
   devMode = false,
+  nonce,
 }: WeltAppProps): ReactNode {
   const matcher = useMemo(() => createMatcher(tree.routes, tree), [tree]);
+  const zeroJsSet = useMemo(() => new Set(zeroJsRouteIds ?? []), [zeroJsRouteIds]);
   const deferredRef = useRef<ClientDeferredRegistry | null>(null);
+
+  // Initialize and synchronously drain any SSR deferred chunks BEFORE first render so React 19 `use()` hydrates without flicker.
   if (!deferredRef.current && !isServer) {
-    deferredRef.current = createClientDeferredRegistry();
+    const reg = createClientDeferredRegistry();
+    deferredRef.current = reg;
+    if (typeof window !== "undefined") {
+      const applyChunk = (id: string, ok: boolean, payload: unknown): void => {
+        if (ok) reg.resolve(id, payload);
+        else reg.reject(id, typeof payload === "string" ? payload : "Deferred loader error.");
+      };
+      if (Array.isArray(window.__WELT_DEFER_QUEUE__)) {
+        for (const [id, ok, payload] of window.__WELT_DEFER_QUEUE__) {
+          applyChunk(id, ok, payload);
+        }
+        window.__WELT_DEFER_QUEUE__ = [];
+      }
+      window.__WELT_DEFER__ = applyChunk;
+    }
   }
 
   const initialLoaderData = useMemo(() => {
@@ -133,29 +242,49 @@ export function WeltApp({
     loadedModules: { ...modules },
     error: initialPayload.error,
     isNavigating: false,
+    pendingSubmission: null,
   }));
 
   const stateRef = useRef(renderState);
   stateRef.current = renderState;
   const prefetchedRef = useRef<Map<string, Promise<void>>>(new Map());
   const abortRef = useRef<AbortController | null>(null);
+  const navSeqRef = useRef(0);
   const buildIdRef = useRef(initialPayload.buildId);
 
-  // Hook up streamed deferred chunks on the client.
+  // Per-history-entry scroll & form state restoration maps.
+  const historyKeyRef = useRef<string>("");
+  const scrollByKeyRef = useRef<Map<string, { readonly x: number; readonly y: number }>>(new Map());
+  const formsByKeyRef = useRef<Map<string, readonly SavedFormEntry[]>>(new Map());
+
+  // Tag initial history entry with a stable weltKey and opt into manual scroll restoration.
   useEffect(() => {
-    if (isServer || !deferredRef.current) return;
-    const reg = deferredRef.current;
-    const applyChunk = (id: string, ok: boolean, payload: unknown): void => {
-      if (ok) reg.resolve(id, payload);
-      else reg.reject(id, typeof payload === "string" ? payload : "Deferred loader error.");
-    };
-    if (Array.isArray(window.__WELT_DEFER_QUEUE__)) {
-      for (const [id, ok, payload] of window.__WELT_DEFER_QUEUE__) {
-        applyChunk(id, ok, payload);
+    if (isServer || typeof window === "undefined") return;
+    try {
+      if ("scrollRestoration" in window.history) {
+        window.history.scrollRestoration = "manual";
       }
-      window.__WELT_DEFER_QUEUE__ = [];
+    } catch {
+      // Ignore in restricted environments.
     }
-    window.__WELT_DEFER__ = applyChunk;
+    const existing = (window.history.state as { weltKey?: unknown } | null)?.weltKey;
+    const key = typeof existing === "string" && existing ? existing : mintHistoryKey();
+    historyKeyRef.current = key;
+    if (!existing) {
+      window.history.replaceState(
+        { ...(typeof window.history.state === "object" && window.history.state ? window.history.state : {}), welt: true, weltKey: key },
+        "",
+        window.location.pathname + window.location.search + window.location.hash,
+      );
+    }
+  }, [isServer]);
+
+  const snapshotCurrentHistoryEntry = useCallback((): void => {
+    if (isServer || typeof window === "undefined") return;
+    const key = historyKeyRef.current;
+    if (!key) return;
+    scrollByKeyRef.current.set(key, { x: window.scrollX, y: window.scrollY });
+    formsByKeyRef.current.set(key, captureFormSnapshot());
   }, [isServer]);
 
   const ensureModulesForMatch = useCallback(
@@ -252,6 +381,10 @@ export function WeltApp({
         };
 
         while (!resolvedInitial) {
+          if (signal?.aborted) {
+            void reader.cancel();
+            return { kind: "data", data: {} };
+          }
           const { done, value } = await reader.read();
           if (done) break;
           buf += decoder.decode(value, { stream: true });
@@ -268,12 +401,12 @@ export function WeltApp({
           return { kind: "redirect", to: redirectTarget };
         }
 
-        // Continue reading deferred chunks in the background.
+        // Continue reading deferred chunks in the background while navigation stays active.
         void (async () => {
           try {
-            while (true) {
+            while (!signal?.aborted) {
               const { done, value } = await reader.read();
-              if (done) break;
+              if (done || signal?.aborted) break;
               buf += decoder.decode(value, { stream: true });
               let nl = buf.indexOf("\n");
               while (nl >= 0) {
@@ -282,7 +415,7 @@ export function WeltApp({
                 nl = buf.indexOf("\n");
               }
             }
-            if (buf.trim()) processLine(buf);
+            if (!signal?.aborted && buf.trim()) processLine(buf);
           } catch {
             // Cancelled navigation; ignore.
           }
@@ -311,20 +444,38 @@ export function WeltApp({
   const performNavigation = useCallback(
     async (
       to: string,
-      options: NavigateOptions & { readonly fromPopState?: boolean } = {},
+      options: NavigateOptions & { readonly fromPopState?: boolean; readonly incomingKey?: string } = {},
     ): Promise<void> => {
       if (isServer) return;
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-
       const { pathname, search, hash } = splitUrl(to);
       const nextUrl = pathname + search + hash;
       const match = matcher.match(pathname);
+
+      // Zero-JS routes (`client = false`) are omitted from client bundles: navigate with a full document load.
+      if (
+        match &&
+        (zeroJsSet.has(match.route.id) ||
+          (lazyModules &&
+            !lazyModules[match.route.id] &&
+            !stateRef.current.loadedModules[match.route.id]))
+      ) {
+        if (typeof window !== "undefined") {
+          window.location.assign(nextUrl);
+        }
+        return;
+      }
+
+      // Save current scroll and form state BEFORE switching routes.
+      snapshotCurrentHistoryEntry();
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++navSeqRef.current;
+
       const currentLoc = getEffectiveLocation(stateRef.current.nav);
       const isNextSheet = Boolean(options.sheet || match?.route.isSheet);
 
-      // Save current scroll position before navigating.
       const prevEntry = stateRef.current.nav.stack.entries[stateRef.current.nav.stack.index];
       let navWithScroll = stateRef.current.nav;
       if (prevEntry && typeof window !== "undefined") {
@@ -335,21 +486,41 @@ export function WeltApp({
         );
       }
 
-      setRenderState((prev) => ({ ...prev, isNavigating: true }));
+      setRenderState((prev) => ({
+        ...prev,
+        isNavigating: true,
+        pendingLocation: { pathname, search, hash },
+      }));
 
       try {
-        const [loadedModules, fetched] = await Promise.all([
-          ensureModulesForMatch(match),
-          match && match.route.mode === "client"
-            ? Promise.resolve({
-                kind: "data" as const,
-                data: {} as Record<string, unknown>,
-                error: undefined as { status: number; message: string } | undefined,
-              })
-            : fetchRouteData(pathname + search, controller.signal),
-        ]);
+        let loadedModules: Record<string, RouteModule>;
+        let fetched: Awaited<ReturnType<typeof fetchRouteData>>;
+        try {
+          [loadedModules, fetched] = await Promise.all([
+            ensureModulesForMatch(match),
+            match && match.route.mode === "client"
+              ? Promise.resolve({
+                  kind: "data" as const,
+                  data: {} as Record<string, unknown>,
+                  error: undefined as { status: number; message: string } | undefined,
+                })
+              : fetchRouteData(pathname + search, controller.signal),
+          ]);
+        } catch (chunkOrNetErr) {
+          if (controller.signal.aborted || seq !== navSeqRef.current) return;
+          // Skew fallback: if a lazy JS chunk disappeared after a new deploy, do a clean full navigation.
+          if (
+            chunkOrNetErr instanceof TypeError &&
+            /fetch|import|module|chunk/i.test(chunkOrNetErr.message) &&
+            typeof window !== "undefined"
+          ) {
+            window.location.assign(nextUrl);
+            return;
+          }
+          throw chunkOrNetErr;
+        }
 
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || seq !== navSeqRef.current) return;
 
         if (fetched.kind === "reload") {
           window.location.assign(nextUrl);
@@ -376,7 +547,21 @@ export function WeltApp({
             }
           : undefined;
 
+        let targetHistoryKey = options.incomingKey ?? "";
+        if (!options.fromPopState && typeof window !== "undefined") {
+          targetHistoryKey = options.replace
+            ? historyKeyRef.current || mintHistoryKey()
+            : mintHistoryKey();
+          const hState = { welt: true, weltKey: targetHistoryKey };
+          if (options.replace) window.history.replaceState(hState, "", nextUrl);
+          else window.history.pushState(hState, "", nextUrl);
+        } else if (!targetHistoryKey) {
+          targetHistoryKey = mintHistoryKey();
+        }
+        historyKeyRef.current = targetHistoryKey;
+
         const commitUpdate = (): void => {
+          if (seq !== navSeqRef.current) return;
           setRenderState({
             nav: nextNav,
             loaderData: fetched.data,
@@ -385,13 +570,10 @@ export function WeltApp({
             backgroundSnapshot: bgSnap,
             error: fetched.error,
             isNavigating: false,
+            pendingLocation: undefined,
+            pendingSubmission: null,
           });
         };
-
-        if (!options.fromPopState && typeof window !== "undefined") {
-          if (options.replace) window.history.replaceState({ welt: true }, "", nextUrl);
-          else window.history.pushState({ welt: true }, "", nextUrl);
-        }
 
         const docWithVT = document as Document & {
           startViewTransition?: (cb: () => void) => unknown;
@@ -402,22 +584,42 @@ export function WeltApp({
           commitUpdate();
         }
 
-        // Scroll & focus management on client navigation.
+        // Scroll, form state, and focus management on client navigation.
         if (!isNextSheet && typeof window !== "undefined") {
+          const restoreKey = targetHistoryKey;
+          const isPop = Boolean(options.fromPopState);
           requestAnimationFrame(() => {
-            if (!hash) window.scrollTo(0, 0);
-            const heading = document.querySelector("h1, main");
-            if (heading instanceof HTMLElement) {
-              if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
-              heading.focus({ preventScroll: true });
+            if (seq !== navSeqRef.current) return;
+            if (isPop) {
+              const savedForms = formsByKeyRef.current.get(restoreKey);
+              if (savedForms) restoreFormSnapshot(savedForms);
+              const savedScroll = scrollByKeyRef.current.get(restoreKey);
+              if (savedScroll) {
+                window.scrollTo(savedScroll.x, savedScroll.y);
+              }
+            } else if (hash) {
+              const target = document.getElementById(hash.slice(1));
+              if (target) target.scrollIntoView();
+              else window.scrollTo(0, 0);
+            } else {
+              window.scrollTo(0, 0);
+            }
+
+            if (!isPop) {
+              const heading = document.querySelector("h1, main");
+              if (heading instanceof HTMLElement) {
+                if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+                heading.focus({ preventScroll: true });
+              }
             }
           });
         }
       } catch (err) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || seq !== navSeqRef.current) return;
         setRenderState((prev) => ({
           ...prev,
           isNavigating: false,
+          pendingLocation: undefined,
           error: {
             status: 500,
             message: devMode && err instanceof Error ? err.message : "Navigation failed.",
@@ -425,15 +627,27 @@ export function WeltApp({
         }));
       }
     },
-    [devMode, ensureModulesForMatch, fetchRouteData, isServer, matcher, tree],
+    [
+      devMode,
+      ensureModulesForMatch,
+      fetchRouteData,
+      isServer,
+      lazyModules,
+      matcher,
+      snapshotCurrentHistoryEntry,
+      tree,
+      zeroJsSet,
+    ],
   );
 
-  // Sync browser back/forward button.
+  // Sync browser back/forward button while restoring scroll and form state!
   useEffect(() => {
     if (isServer) return;
-    const onPopState = (): void => {
+    const onPopState = (event: PopStateEvent): void => {
       const target = window.location.pathname + window.location.search + window.location.hash;
-      void performNavigation(target, { replace: true, fromPopState: true });
+      const incoming = (event.state as { weltKey?: unknown } | null)?.weltKey;
+      const incomingKey = typeof incoming === "string" ? incoming : undefined;
+      void performNavigation(target, { replace: true, fromPopState: true, incomingKey });
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -442,52 +656,102 @@ export function WeltApp({
   const submitAction = useCallback(
     async (actionUrl: string, formData: FormData, method: string): Promise<void> => {
       if (isServer) return;
-      const res = await fetch(actionUrl, {
-        method: method === "GET" ? "GET" : "POST",
-        body: formData,
-        headers: {
-          "x-welt-action": "1",
-          accept: "application/json",
-        },
-      });
+      const submissionSeq = ++navSeqRef.current;
+      setRenderState((prev) => ({
+        ...prev,
+        pendingSubmission: { action: actionUrl, method, formData },
+      }));
 
-      const serverBuildId = res.headers.get("x-welt-build-id");
-      if (
-        serverBuildId &&
-        buildIdRef.current &&
-        serverBuildId !== buildIdRef.current &&
-        serverBuildId !== "dev"
-      ) {
-        window.location.reload();
-        return;
-      }
+      try {
+        const res = await fetch(actionUrl, {
+          method: method === "GET" ? "GET" : "POST",
+          body: formData,
+          headers: {
+            "x-welt-action": "1",
+            accept: "application/json",
+          },
+        });
 
-      const ct = res.headers.get("content-type") ?? "";
-      if (ct.includes("application/json")) {
-        const body = (await res.json()) as Record<string, unknown>;
-        if (typeof body.__weltRedirect === "string") {
+        const serverBuildId = res.headers.get("x-welt-build-id");
+        const ct = res.headers.get("content-type") ?? "";
+        const body = ct.includes("application/json")
+          ? ((await res.json()) as Record<string, unknown>)
+          : null;
+
+        if (
+          serverBuildId &&
+          buildIdRef.current &&
+          serverBuildId !== buildIdRef.current &&
+          serverBuildId !== "dev"
+        ) {
+          if (body && typeof body.__weltRedirect === "string") {
+            window.location.assign(body.__weltRedirect);
+          } else {
+            window.location.reload();
+          }
+          return;
+        }
+
+        if (submissionSeq !== navSeqRef.current) return;
+
+        if (body && typeof body.__weltRedirect === "string") {
+          setRenderState((prev) => ({ ...prev, pendingSubmission: null }));
           await performNavigation(body.__weltRedirect, { replace: false });
           return;
         }
+
+        if (!res.ok || (body && body.error)) {
+          const errObj =
+            body?.error && typeof body.error === "object"
+              ? (body.error as { status: number; message: string })
+              : {
+                  status: res.status || 500,
+                  message:
+                    typeof body?.error === "string"
+                      ? body.error
+                      : `Request failed with status ${res.status}.`,
+                };
+          setRenderState((prev) => ({
+            ...prev,
+            pendingSubmission: null,
+            error: errObj,
+          }));
+          return;
+        }
+
         const loc = getEffectiveLocation(stateRef.current.nav);
         const refreshed = await fetchRouteData(loc.pathname + loc.search);
+        if (submissionSeq !== navSeqRef.current) return;
+
         if (refreshed.kind === "reload") {
           window.location.reload();
           return;
         }
         if (refreshed.kind === "redirect") {
+          setRenderState((prev) => ({ ...prev, pendingSubmission: null }));
           await performNavigation(refreshed.to, { replace: true });
           return;
         }
         setRenderState((prev) => ({
           ...prev,
-          actionData: body.actionData,
+          actionData: body?.actionData,
           loaderData: Object.keys(refreshed.data).length > 0 ? refreshed.data : prev.loaderData,
-          error: body.error as { status: number; message: string } | undefined,
+          error: undefined,
+          pendingSubmission: null,
+        }));
+      } catch (err) {
+        if (submissionSeq !== navSeqRef.current) return;
+        setRenderState((prev) => ({
+          ...prev,
+          pendingSubmission: null,
+          error: {
+            status: 500,
+            message: devMode && err instanceof Error ? err.message : "Form submission failed.",
+          },
         }));
       }
     },
-    [fetchRouteData, isServer, performNavigation],
+    [devMode, fetchRouteData, isServer, performNavigation],
   );
 
   const dismiss = useCallback((): void => {
@@ -503,7 +767,7 @@ export function WeltApp({
         backgroundSnapshot: undefined,
       }));
       if (typeof window !== "undefined") {
-        window.history.replaceState({ welt: true }, "", bgUrl);
+        window.history.replaceState({ welt: true, weltKey: historyKeyRef.current }, "", bgUrl);
       }
     } else if (typeof window !== "undefined") {
       window.history.back();
@@ -526,19 +790,27 @@ export function WeltApp({
       const { pathname } = splitUrl(to);
       if (prefetchedRef.current.has(pathname)) return;
       const match = matcher.match(pathname);
-      if (!match) return;
-      const p = ensureModulesForMatch(match).then(() => undefined);
+      if (!match || zeroJsSet.has(match.route.id)) return;
+      const p = ensureModulesForMatch(match).then(() => undefined).catch(() => undefined);
       prefetchedRef.current.set(pathname, p);
     },
-    [ensureModulesForMatch, isServer, matcher],
+    [ensureModulesForMatch, isServer, matcher, zeroJsSet],
   );
 
   const revalidate = useCallback(async (): Promise<void> => {
     if (isServer) return;
     const loc = getEffectiveLocation(stateRef.current.nav);
     const fetched = await fetchRouteData(loc.pathname + loc.search);
+    if (fetched.kind === "reload") {
+      window.location.reload();
+      return;
+    }
     if (fetched.kind === "data") {
-      setRenderState((prev) => ({ ...prev, loaderData: fetched.data }));
+      setRenderState((prev) => ({
+        ...prev,
+        loaderData: fetched.data,
+        error: fetched.error,
+      }));
     }
   }, [fetchRouteData, isServer]);
 
@@ -565,18 +837,26 @@ export function WeltApp({
     return list;
   }, [currentMatch, renderState.loaderData]);
 
-  // Apply route metadata on client navigation.
+  // Apply route metadata & <html lang/data-*> on client navigation.
   useEffect(() => {
     if (isServer || !currentMatch) return;
     const metaExports: Array<MetaExport | undefined> = [
       ...currentMatch.layouts.map((l) => renderState.loadedModules[l.id]?.meta),
       renderState.loadedModules[currentMatch.route.id]?.meta,
     ];
-    const resolved = resolveMetaList(metaExports, {
-      data: renderState.loaderData[currentMatch.route.id],
-      params: currentMatch.params,
-      location: { pathname: effectiveLoc.pathname, search: effectiveLoc.search },
-    });
+    const perModuleData: unknown[] = [
+      ...currentMatch.layouts.map((l) => renderState.loaderData[l.id]),
+      renderState.loaderData[currentMatch.route.id],
+    ];
+    const resolved = resolveMetaList(
+      metaExports,
+      {
+        data: renderState.loaderData[currentMatch.route.id],
+        params: currentMatch.params,
+        location: { pathname: effectiveLoc.pathname, search: effectiveLoc.search },
+      },
+      perModuleData,
+    );
     if (resolved.length > 0) applyMetaToDocument(resolved);
   }, [
     currentMatch,
@@ -587,6 +867,24 @@ export function WeltApp({
     renderState.loaderData,
   ]);
 
+  const navigation: NavigationSnapshot = useMemo(() => {
+    if (renderState.pendingSubmission) {
+      return {
+        state: "submitting",
+        formAction: renderState.pendingSubmission.action,
+        formMethod: renderState.pendingSubmission.method,
+        formData: renderState.pendingSubmission.formData,
+      };
+    }
+    if (renderState.isNavigating) {
+      return {
+        state: "loading",
+        location: renderState.pendingLocation,
+      };
+    }
+    return { state: "idle" };
+  }, [renderState.isNavigating, renderState.pendingLocation, renderState.pendingSubmission]);
+
   const controller: RouterController = useMemo(
     () => ({
       location: effectiveLoc,
@@ -595,6 +893,9 @@ export function WeltApp({
       params: currentMatch?.params ?? {},
       matches,
       isNavigating: renderState.isNavigating,
+      isSubmitting: renderState.pendingSubmission !== null,
+      pendingSubmission: renderState.pendingSubmission,
+      navigation,
       buildId: buildIdRef.current,
       navigate: performNavigation,
       push: (to, opts) => performNavigation(to, { ...opts, replace: false }),
@@ -617,15 +918,22 @@ export function WeltApp({
       dismiss,
       effectiveLoc,
       matches,
+      navigation,
       performNavigation,
       prefetch,
       renderState.isNavigating,
       renderState.nav,
+      renderState.pendingSubmission,
       revalidate,
       submitAction,
       tree,
     ],
   );
+
+  const resetServerError = useCallback((): void => {
+    setRenderState((prev) => ({ ...prev, error: undefined }));
+    void revalidate();
+  }, [revalidate]);
 
   const renderTreeFor = (
     pathname: string,
@@ -637,10 +945,12 @@ export function WeltApp({
     const mods = renderState.loadedModules;
 
     if (errorOverride && errorOverride.status !== 404) {
-      const errId = match?.route.errorBoundary ?? Object.keys(tree.errors)[0];
+      const errId =
+        match?.route.errorBoundary ??
+        Object.keys(tree.errors).sort((a, b) => a.length - b.length)[0];
       const ErrComp = errId ? mods[errId]?.default : undefined;
       const errNode = ErrComp ? (
-        <ErrComp error={errorOverride} status={errorOverride.status} />
+        <ErrComp error={errorOverride} status={errorOverride.status} reset={resetServerError} />
       ) : (
         <DefaultErrorView status={errorOverride.status} message={errorOverride.message} />
       );
@@ -648,7 +958,9 @@ export function WeltApp({
     }
 
     if (!match || errorOverride?.status === 404) {
-      const nfId = match?.route.notFoundBoundary ?? Object.keys(tree.notFounds)[0];
+      const nfId =
+        match?.route.notFoundBoundary ??
+        Object.keys(tree.notFounds).sort((a, b) => a.length - b.length)[0];
       const NotFoundComp = nfId ? mods[nfId]?.default : undefined;
       const nfNode = NotFoundComp ? <NotFoundComp /> : <DefaultNotFoundView />;
       const rootLayoutId = Object.keys(tree.layouts).sort((a, b) => a.length - b.length)[0];
@@ -737,7 +1049,11 @@ export function WeltApp({
     );
   }
 
-  return <RouterContext.Provider value={controller}>{content}</RouterContext.Provider>;
+  return (
+    <NonceContext.Provider value={nonce}>
+      <RouterContext.Provider value={controller}>{content}</RouterContext.Provider>
+    </NonceContext.Provider>
+  );
 }
 
 function wrapWithLayouts(

@@ -38,6 +38,7 @@ export const fetchHandler = createHandler({
   clientStyles: manifest.clientStyles,
   siteUrl: process.env.SITE_URL ?? ${JSON.stringify(ctx.config.web.siteUrl)},
   maxBodyBytes: ${ctx.config.security.maxBodyBytes},
+  bodyTimeoutMs: ${ctx.config.security.bodyTimeoutMs},
   maxUrlLength: ${ctx.config.security.maxUrlLength},
   csrfProtection: ${ctx.config.security.csrfProtection ? "true" : "false"},
   allowedRedirectOrigins: ${JSON.stringify(ctx.config.security.allowedRedirectOrigins)},
@@ -53,8 +54,14 @@ export function startServer(options = {}) {
     const pathname = rawUrl.split("?")[0] ?? "/";
     const isData = rawUrl.includes("_welt_data=1") || req.headers["x-welt-data"] === "1";
 
-    // Serve static files/assets (never index.html for data/action requests).
-    if (!isData && (req.method === "GET" || req.method === "HEAD") && pathname !== "/") {
+    // Serve static files/assets (never index.html for data/action requests or dynamic sitemap/robots).
+    if (
+      !isData &&
+      (req.method === "GET" || req.method === "HEAD") &&
+      pathname !== "/" &&
+      pathname !== "/sitemap.xml" &&
+      pathname !== "/robots.txt"
+    ) {
       const staticRes = tryServeConfinedStatic(clientDir, req, res);
       if (staticRes.handled) return;
     }
@@ -69,6 +76,9 @@ export function startServer(options = {}) {
         res.end("Internal server error.");
       });
   });
+
+  server.headersTimeout = 10_000;
+  server.requestTimeout = Math.max(30_000, ${ctx.config.security.bodyTimeoutMs} * 3);
 
   return new Promise((resolveReady, rejectReady) => {
     server.once("error", rejectReady);
@@ -136,6 +146,7 @@ export async function startBuiltServer(
     clientStyles: manifest.clientStyles,
     siteUrl: config.web.siteUrl,
     maxBodyBytes: config.security.maxBodyBytes,
+    bodyTimeoutMs: config.security.bodyTimeoutMs,
     maxUrlLength: config.security.maxUrlLength,
     csrfProtection: config.security.csrfProtection,
     allowedRedirectOrigins: config.security.allowedRedirectOrigins,
@@ -150,7 +161,13 @@ export async function startBuiltServer(
     const pathname = rawUrl.split("?")[0] ?? "/";
     const isData = rawUrl.includes("_welt_data=1") || req.headers["x-welt-data"] === "1";
 
-    if (!isData && (req.method === "GET" || req.method === "HEAD") && pathname !== "/") {
+    if (
+      !isData &&
+      (req.method === "GET" || req.method === "HEAD") &&
+      pathname !== "/" &&
+      pathname !== "/sitemap.xml" &&
+      pathname !== "/robots.txt"
+    ) {
       const staticRes = tryServeConfinedStatic(clientDir, req, res);
       if (staticRes.handled) return;
     }
@@ -165,6 +182,9 @@ export async function startBuiltServer(
         res.end("Internal server error.");
       });
   });
+
+  server.headersTimeout = 10_000;
+  server.requestTimeout = Math.max(30_000, config.security.bodyTimeoutMs * 3);
 
   return new Promise((resolveReady, rejectReady) => {
     server.once("error", rejectReady);

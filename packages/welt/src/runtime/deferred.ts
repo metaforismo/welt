@@ -37,8 +37,14 @@ export interface ClientDeferredRegistry {
   reject(id: string, message: string): void;
 }
 
+interface ReactThenable extends Promise<unknown> {
+  status?: "pending" | "fulfilled" | "rejected";
+  value?: unknown;
+  reason?: unknown;
+}
+
 interface DeferredSlot {
-  readonly promise: Promise<unknown>;
+  readonly promise: ReactThenable;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   settled: boolean;
@@ -55,7 +61,8 @@ export function createClientDeferredRegistry(): ClientDeferredRegistry {
       const promise = new Promise<unknown>((r, j) => {
         res = r;
         rej = j;
-      });
+      }) as ReactThenable;
+      promise.status = "pending";
       // Prevent unhandled rejection noise before a component reads the promise.
       promise.catch(() => undefined);
       slot = { promise, resolve: res, reject: rej, settled: false };
@@ -72,6 +79,9 @@ export function createClientDeferredRegistry(): ClientDeferredRegistry {
       const slot = ensure(id);
       if (!slot.settled) {
         slot.settled = true;
+        // Mark fulfilled synchronously so React 19 `use()` reads it without suspending during hydration.
+        slot.promise.status = "fulfilled";
+        slot.promise.value = value;
         slot.resolve(value);
       }
     },
@@ -79,7 +89,10 @@ export function createClientDeferredRegistry(): ClientDeferredRegistry {
       const slot = ensure(id);
       if (!slot.settled) {
         slot.settled = true;
-        slot.reject(new Error(message));
+        const err = new Error(message);
+        slot.promise.status = "rejected";
+        slot.promise.reason = err;
+        slot.reject(err);
       }
     },
   };

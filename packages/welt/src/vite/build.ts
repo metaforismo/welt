@@ -204,6 +204,7 @@ export async function buildProject(
     clientEntryScripts,
     clientStyles,
     maxBodyBytes: config.security.maxBodyBytes,
+    bodyTimeoutMs: config.security.bodyTimeoutMs,
     maxUrlLength: config.security.maxUrlLength,
     csrfProtection: config.security.csrfProtection,
     allowedRedirectOrigins: config.security.allowedRedirectOrigins,
@@ -344,6 +345,11 @@ async function runDeployAdapter(adapter: AdapterName, ctx: AdapterContext): Prom
       await buildBunAdapter(ctx);
       return;
     }
+    case "deno": {
+      const { buildDenoAdapter } = await import("../deploy/deno.js");
+      await buildDenoAdapter(ctx);
+      return;
+    }
     case "vercel": {
       const { buildVercelAdapter } = await import("../deploy/vercel.js");
       await buildVercelAdapter(ctx);
@@ -352,6 +358,11 @@ async function runDeployAdapter(adapter: AdapterName, ctx: AdapterContext): Prom
     case "cloudflare": {
       const { buildCloudflareAdapter } = await import("../deploy/cloudflare.js");
       await buildCloudflareAdapter(ctx);
+      return;
+    }
+    case "docker": {
+      const { buildDockerAdapter } = await import("../deploy/docker.js");
+      await buildDockerAdapter(ctx);
       return;
     }
   }

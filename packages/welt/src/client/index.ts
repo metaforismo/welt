@@ -12,6 +12,7 @@ export interface MountWeltClientOptions {
   readonly tree: RouteTree;
   readonly modules: Readonly<Record<string, RouteModule>>;
   readonly lazyModules?: Readonly<Record<string, RouteModuleLoader>>;
+  readonly zeroJsRouteIds?: readonly string[];
   readonly containerId?: string;
   readonly devMode?: boolean;
 }
@@ -58,6 +59,7 @@ export async function mountWeltClient(options: MountWeltClientOptions): Promise<
     tree: options.tree,
     modules: preloaded,
     lazyModules: options.lazyModules,
+    zeroJsRouteIds: options.zeroJsRouteIds,
     initialPayload: payload,
     isServer: false,
     devMode: options.devMode ?? false,

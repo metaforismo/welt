@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo } from "react";
 import type {
   LocationState,
   NavigationState,
@@ -14,6 +14,20 @@ export interface NavigateOptions {
   readonly sheet?: boolean;
 }
 
+export interface PendingSubmission {
+  readonly action: string;
+  readonly method: string;
+  readonly formData: FormData;
+}
+
+export interface NavigationSnapshot {
+  readonly state: "idle" | "loading" | "submitting";
+  readonly location?: LocationState;
+  readonly formAction?: string;
+  readonly formMethod?: string;
+  readonly formData?: FormData;
+}
+
 export interface RouterController {
   readonly location: LocationState;
   readonly state: NavigationState;
@@ -21,6 +35,9 @@ export interface RouterController {
   readonly params: Readonly<Record<string, string | undefined>>;
   readonly matches: readonly MatchedEntry[];
   readonly isNavigating: boolean;
+  readonly isSubmitting: boolean;
+  readonly pendingSubmission: PendingSubmission | null;
+  readonly navigation: NavigationSnapshot;
   readonly buildId: string;
   navigate(to: string, options?: NavigateOptions): Promise<void>;
   push(to: string, options?: Omit<NavigateOptions, "replace">): Promise<void>;
@@ -58,6 +75,7 @@ export const LoaderDataContext = sharedContext<unknown>("loaderData", undefined)
 export const ActionDataContext = sharedContext<unknown>("actionData", undefined);
 export const OutletContext = sharedContext<React.ReactNode>("outlet", null);
 export const ScreenVisibilityContext = sharedContext<ScreenVisibility>("visibility", "focused");
+export const NonceContext = sharedContext<string | undefined>("nonce", undefined);
 export const ActiveTabContext = sharedContext<{
   readonly activeTab: string;
   readonly setActiveTab: (id: string) => void;
@@ -126,6 +144,39 @@ export function useMatches(): readonly MatchedEntry[] {
 
 export function useNavigationState(): NavigationState {
   return useRouter().state;
+}
+
+export function useNavigation(): NavigationSnapshot {
+  return useRouter().navigation;
+}
+
+export function useNonce(): string | undefined {
+  return useContext(NonceContext);
+}
+
+export function useSubmit(): (
+  action: string,
+  payload: FormData | Readonly<Record<string, string>>,
+  options?: { readonly method?: "POST" | "PUT" | "PATCH" | "DELETE" },
+) => Promise<void> {
+  const router = useRouter();
+  return useCallback(
+    async (action, payload, options) => {
+      let fd: FormData;
+      if (payload instanceof FormData) {
+        fd = payload;
+      } else {
+        fd = new FormData();
+        for (const [k, v] of Object.entries(payload)) {
+          fd.append(k, v);
+        }
+      }
+      const method = (options?.method ?? "POST").toUpperCase();
+      if (method !== "POST") fd.set("_method", method);
+      await router.submitAction(action, fd, method);
+    },
+    [router],
+  );
 }
 
 export function useScreenVisibility(): ScreenVisibility {

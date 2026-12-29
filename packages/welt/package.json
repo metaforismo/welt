@@ -13,6 +13,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
     "./router/core": {
       "types": "./dist/router/core/index.d.ts",
       "import": "./dist/router/core/index.js"
@@ -24,6 +28,10 @@
     "./server": {
       "types": "./dist/server/index.d.ts",
       "import": "./dist/server/index.js"
+    },
+    "./test": {
+      "types": "./dist/test-utils.d.ts",
+      "import": "./dist/test-utils.js"
     },
     "./vite": {
       "types": "./dist/vite/index.d.ts",
@@ -45,6 +53,10 @@
       "types": "./dist/deploy/bun.d.ts",
       "import": "./dist/deploy/bun.js"
     },
+    "./deploy/deno": {
+      "types": "./dist/deploy/deno.d.ts",
+      "import": "./dist/deploy/deno.js"
+    },
     "./deploy/vercel": {
       "types": "./dist/deploy/vercel.d.ts",
       "import": "./dist/deploy/vercel.js"
@@ -52,6 +64,10 @@
     "./deploy/cloudflare": {
       "types": "./dist/deploy/cloudflare.d.ts",
       "import": "./dist/deploy/cloudflare.js"
+    },
+    "./deploy/docker": {
+      "types": "./dist/deploy/docker.d.ts",
+      "import": "./dist/deploy/docker.js"
     },
     "./client": {
       "types": "./dist/client/index.d.ts",

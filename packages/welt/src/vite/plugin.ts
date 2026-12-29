@@ -100,11 +100,13 @@ const tree = ${JSON.stringify(clientTree)};
 const lazyModules = {
 ${loaderEntries.join(",\n")}
 };
+const zeroJsRouteIds = ${JSON.stringify([...zeroJsIds])};
 
 void mountWeltClient({
   tree,
   modules: {},
   lazyModules,
+  zeroJsRouteIds,
   devMode: ${dev ? "true" : "false"},
 });
 `;

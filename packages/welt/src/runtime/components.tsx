@@ -9,6 +9,7 @@ import React, {
   useState,
   type AnchorHTMLAttributes,
   type FormHTMLAttributes,
+  type ImgHTMLAttributes,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -142,7 +143,25 @@ export function Form({
     if (event.defaultPrevented || !router) return;
     event.preventDefault();
     const form = event.currentTarget;
-    const formData = new FormData(form);
+    const native = event.nativeEvent as SubmitEvent | undefined;
+    const submitter =
+      native && "submitter" in native && native.submitter instanceof HTMLElement
+        ? native.submitter
+        : null;
+    let formData: FormData;
+    try {
+      formData = submitter ? new FormData(form, submitter) : new FormData(form);
+    } catch {
+      // Fallback for Safari < 16.4 where FormData(form, submitter) is unsupported.
+      formData = new FormData(form);
+      if (
+        submitter &&
+        (submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement) &&
+        submitter.name
+      ) {
+        formData.append(submitter.name, submitter.value);
+      }
+    }
     const targetUrl = action ?? router.location.pathname + router.location.search;
     if (lowerMethod === "get") {
       const sp = new URLSearchParams();
@@ -502,4 +521,115 @@ export function SheetDialog({ onDismiss, children }: SheetDialogProps): ReactNod
       </dialog>
     </div>
   );
+}
+
+export interface ImageProps
+  extends Omit<ImgHTMLAttributes<HTMLImageElement>, "alt" | "width" | "height"> {
+  readonly src: string;
+  readonly alt: string;
+  readonly width: number;
+  readonly height: number;
+  readonly sizes?: string;
+  readonly widths?: readonly number[];
+  readonly srcBuilder?: (src: string, width: number) => string;
+  readonly priority?: boolean;
+}
+
+/**
+ * Responsive image component that reserves intrinsic dimensions to prevent layout shift (CLS),
+ * generates `srcSet` when `widths` are provided, and enforces `alt` at the type level.
+ */
+export function Image({
+  src,
+  alt,
+  width,
+  height,
+  sizes,
+  widths,
+  srcBuilder,
+  srcSet,
+  priority = false,
+  loading,
+  decoding = "async",
+  style,
+  ...rest
+}: ImageProps): ReactNode {
+  const computedSrcSet =
+    srcSet ??
+    (widths && widths.length > 0
+      ? widths
+          .map((w) => {
+            const url = srcBuilder
+              ? srcBuilder(src, w)
+              : `${src}${src.includes("?") ? "&" : "?"}w=${w}`;
+            return `${url} ${w}w`;
+          })
+          .join(", ")
+      : undefined);
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      width={width}
+      height={height}
+      sizes={sizes ?? (computedSrcSet ? `(max-width: ${width}px) 100vw, ${width}px` : undefined)}
+      srcSet={computedSrcSet}
+      loading={loading ?? (priority ? "eager" : "lazy")}
+      decoding={decoding}
+      style={{ maxWidth: "100%", height: "auto", aspectRatio: `${width} / ${height}`, ...style }}
+      {...rest}
+    />
+  );
+}
+
+export interface FontFaceOptions {
+  readonly family: string;
+  readonly src: string;
+  readonly weight?: string | number;
+  readonly style?: "normal" | "italic";
+  readonly display?: "swap" | "optional" | "fallback";
+  readonly fallbackFamily?: string;
+  readonly sizeAdjust?: string;
+  readonly ascentOverride?: string;
+  readonly descentOverride?: string;
+  readonly lineGapOverride?: string;
+}
+
+/**
+ * Generates `@font-face` CSS with metric-matched fallback descriptors (`size-adjust`,
+ * `ascent-override`, `descent-override`) so custom fonts load without layout jump.
+ */
+export function fontFaceCss(options: FontFaceOptions): string {
+  const safeFamily = options.family.replace(/["\\]/g, "");
+  const format = options.src.endsWith(".woff2")
+    ? "woff2"
+    : options.src.endsWith(".woff")
+      ? "woff"
+      : "truetype";
+  const main = `@font-face {
+  font-family: "${safeFamily}";
+  src: url("${options.src.replace(/["\\]/g, "")}") format("${format}");
+  font-weight: ${options.weight ?? "100 900"};
+  font-style: ${options.style ?? "normal"};
+  font-display: ${options.display ?? "swap"};
+}`;
+
+  if (!options.fallbackFamily) return main;
+  const fbName = `${safeFamily} Fallback`;
+  const overrides = [
+    options.sizeAdjust ? `  size-adjust: ${options.sizeAdjust};` : null,
+    options.ascentOverride ? `  ascent-override: ${options.ascentOverride};` : null,
+    options.descentOverride ? `  descent-override: ${options.descentOverride};` : null,
+    options.lineGapOverride ? `  line-gap-override: ${options.lineGapOverride};` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return `${main}
+@font-face {
+  font-family: "${fbName}";
+  src: local("${options.fallbackFamily.replace(/["\\]/g, "")}");
+${overrides}
+}`;
 }

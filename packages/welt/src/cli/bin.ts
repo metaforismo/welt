@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { loadWeltConfig, type AdapterName } from "../config.js";
 import { startBuiltServer } from "../deploy/node.js";
@@ -73,17 +74,20 @@ const HELP_TEXT = `Welt CLI
 Usage:
   welt create <dir> [--template blank|tabs] [--json]
   welt dev [--root dir] [--port 3000] [--host 127.0.0.1] [--json]
-  welt build [--root dir] [--adapter static|node|bun|vercel|cloudflare] [--json]
+  welt build [--root dir] [--adapter static|node|bun|deno|vercel|cloudflare|docker] [--json]
   welt start [--root dir] [--port 3000] [--host 127.0.0.1] [--json]
   welt types [--root dir] [--json]
-  welt check [--root dir] [--no-types] [--json]`;
+  welt check [--root dir] [--no-types] [--json]
+  welt test [files...] [--root dir] [--json]`;
 
 const VALID_ADAPTERS: ReadonlySet<string> = new Set([
   "static",
   "node",
   "bun",
+  "deno",
   "vercel",
   "cloudflare",
+  "docker",
 ]);
 
 async function main(): Promise<void> {
@@ -192,7 +196,7 @@ async function main(): Promise<void> {
             {
               ok: false,
               code: CLI_CODES.ERR_USAGE,
-              message: `Unknown adapter "${adapterFlag}". Expected static, node, bun, vercel, or cloudflare.`,
+              message: `Unknown adapter "${adapterFlag}". Expected static, node, bun, deno, vercel, cloudflare, or docker.`,
             },
             `Unknown adapter "${adapterFlag}".`,
           );
@@ -260,6 +264,30 @@ async function main(): Promise<void> {
         process.on("SIGINT", () => void shutdown());
         process.on("SIGTERM", () => void shutdown());
         return;
+      }
+
+      case "test": {
+        const targets = parsed.positionals.length > 0 ? [...parsed.positionals] : ["test"];
+        const res = spawnSync(process.execPath, ["--test", ...targets], {
+          cwd: root,
+          encoding: "utf8",
+          stdio: asJson ? ["ignore", "pipe", "pipe"] : "inherit",
+        });
+        const ok = res.status === 0;
+        if (asJson) {
+          emit(
+            true,
+            {
+              ok,
+              code: ok ? CLI_CODES.OK : CLI_CODES.ERR_CHECK,
+              exitCode: res.status ?? 1,
+              stdout: res.stdout ?? "",
+              stderr: res.stderr ?? "",
+            },
+            "",
+          );
+        }
+        process.exit(ok ? EXIT_OK : EXIT_ERROR);
       }
 
       case "run": {

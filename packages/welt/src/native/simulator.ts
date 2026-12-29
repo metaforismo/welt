@@ -536,6 +536,7 @@ export async function createSimulatorSession(
   };
 
   const collectPlainText = (n: SimNode): string => {
+    if (resolvedStyles(n).get(1)?.value === 2) return "";
     if (n.children.length === 0) return n.text;
     let out = n.text;
     for (const cid of n.children) {
@@ -886,7 +887,7 @@ export async function createSimulatorSession(
       const applyAbsWithScroll = (slot: number, scrollOffX: number, scrollOffY: number): void => {
         const lid = slotToLayoutId.get(slot);
         const n = nodes.get(slot);
-        if (lid === undefined || !n) return;
+        if (lid === undefined || !n || resolvedStyles(n).get(1)?.value === 2) return;
         n.rect = layout.getRect(lid);
         const rawAbs = layout.getAbsRect(lid);
         n.absRect = {

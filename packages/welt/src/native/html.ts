@@ -344,7 +344,8 @@ export class PhoneStyles {
       this.mounted.set(node,next);
       if (!native && (before.width !== next.width || before.height !== next.height ||
         inheritedKeys.some(key => before.text[key] !== next.text[key]))) propagated.add(node);
-      if (JSON.stringify(before.output) !== JSON.stringify(next.output)) send(node,next.output);
+      if (node.visibilityChanged || JSON.stringify(before.output) !== JSON.stringify(next.output)) send(node,next.output);
+      node.visibilityChanged = false;
     }
   }
 }

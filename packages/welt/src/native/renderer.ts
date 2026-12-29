@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useEffect, useState, type ReactNode } from "react";
 import type {
   NativeFiberRoot,
   NativeReconcilerHostConfig,
@@ -221,6 +221,8 @@ export interface NativeNodeInstance {
   text: string;
   attached: boolean;
   omitted?: boolean;
+  hidden?: boolean;
+  visibilityChanged?: boolean;
   folded?: boolean;
   deferred?: boolean;
   column?: WireHandle;
@@ -436,7 +438,7 @@ const extendedLeaves = new WeakMap<NativeNodeInstance, NativeNodeInstance[]>();
 function foldSpaces(parent: NativeNodeInstance, b: WireCommitBuilder) {
   if (parent.kind !== WireElementKind.Text || parent.tag.startsWith("welt-")) return;
   for (const leaf of extendedLeaves.get(parent) ?? []) {
-    if (leaf.attached) b.setText(leaf.handle, leaf.text, false);
+    if (leaf.attached) b.setText(leaf.handle, leaf.hidden ? "" : leaf.text, false);
   }
   extendedLeaves.delete(parent);
   let previous: NativeNodeInstance | undefined;
@@ -450,7 +452,7 @@ function foldSpaces(parent: NativeNodeInstance, b: WireCommitBuilder) {
       const leaves = extendedLeaves.get(parent) ?? [];
       leaves.push(leaf);
       extendedLeaves.set(parent, leaves);
-      b.setText(leaf.handle, leaf.text + child.text, false);
+      b.setText(leaf.handle, (leaf.hidden ? "" : leaf.text) + (child.hidden ? "" : child.text), false);
       previous = undefined;
       if (!child.folded) b.remove(child.handle, false);
     } else {
@@ -529,6 +531,12 @@ function retireSubtree(container: NativeContainer, node: NativeNodeInstance): vo
   }
 }
 
+const HostTransitionContext = createContext(null);
+
+function visibleStyle(node: NativeNodeInstance, style?: WeltStyleObject) {
+  return compileStyleObject(node.hidden ? { ...style, display: "none" } : style);
+}
+
 export function createHostConfig(): NativeReconcilerHostConfig<
   NativeNodeInstance,
   NativeNodeInstance,
@@ -541,7 +549,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
   const changed = new Map<NativeNodeInstance, HostFiber | undefined>();
   function refresh(container: NativeContainer, flags: number) {
     styles.refresh(container.rootChildren, currentEnv, styleEpoch, flags, changed, (node, style) => {
-      if (!node.deferred) ensureBuilder(container).setStyle(node.handle, compileStyleObject(style));
+      if (!node.deferred) ensureBuilder(container).setStyle(node.handle, visibleStyle(node, style));
     });
     changed.clear();
   }
@@ -654,10 +662,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     const props = extractWireProps(node.tag,node.props,mapping?.defaultRole);
     if (node.kind === WireElementKind.Button && node.text) props.title = node.text;
     b.create(node.handle,node.kind,props);
-    const records = compileStyleObject(styles.output(node));
+    const records = visibleStyle(node, styles.output(node));
     if (records.length) b.setStyle(node.handle,records);
     if (node.tag === "#text" || node.tag === "br" || node.props.selectable) {
-      b.setText(node.handle,node.tag === "br" ? "\n" : node.text,!!node.props.selectable);
+      b.setText(node.handle,node.hidden ? "" : node.tag === "br" ? "\n" : node.text,!!node.props.selectable);
     }
     if (node.eventMask) b.registerEvents(node.handle,node.eventMask);
     if (node.tag === "li") makeColumn(container,node,b);
@@ -804,6 +812,20 @@ export function createHostConfig(): NativeReconcilerHostConfig<
   const paragraphs = new Set<NativeNodeInstance>();
   function dirty(node: NativeNodeInstance | null) {
     if (node?.kind === WireElementKind.Text && !node.tag.startsWith("welt-")) paragraphs.add(node);
+  }
+
+  function visibility(node: NativeNodeInstance, hidden: boolean) {
+    node.hidden = hidden;
+    node.visibilityChanged = true;
+    changed.set(node, changed.get(node));
+  }
+  function textVisibility(node: NativeNodeInstance, hidden: boolean, value = node.text) {
+    node.hidden = hidden;
+    node.text = value;
+    dirty(node.parent);
+    dirty(node.parent?.parent ?? null);
+    const container = findContainerFor(node);
+    if (container && !node.deferred) ensureBuilder(container).setText(node.handle, hidden ? "" : value, false);
   }
 
   return {
@@ -1184,7 +1206,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       dirty(textInstance.parent);
       dirty(textInstance.parent?.parent ?? null);
       if (container && !textInstance.deferred) {
-        ensureBuilder(container).setText(textInstance.handle, newText, false);
+        ensureBuilder(container).setText(textInstance.handle, textInstance.hidden ? "" : newText, false);
       }
     },
 
@@ -1218,7 +1240,19 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     waitForCommitToBeReady() {
       return null;
     },
-    notPendingCommit: null,
+    hideInstance(node) { visibility(node, true); },
+    unhideInstance(node) { visibility(node, false); },
+    hideTextInstance(node) { textVisibility(node, true); },
+    unhideTextInstance(node, value) { textVisibility(node, false, value); },
+    ...{
+      HostTransitionContext,
+      NotPendingTransition: null,
+      suspendOnActiveViewTransition() {},
+      maySuspendCommitOnUpdate() { return false; },
+      maySuspendCommitInSyncRender() { return false; },
+      getSuspendedCommitReason() { return null; },
+      resetTextContent(node: NativeNodeInstance) { textVisibility(node, !!node.hidden, ""); },
+    },
     resetFormInstance() {},
     requestPostPaintCallback(cb) {
       setTimeout(() => cb(Date.now()), 0);

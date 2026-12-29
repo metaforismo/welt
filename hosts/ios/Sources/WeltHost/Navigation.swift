@@ -19,6 +19,12 @@ public final class WeltScreenViewController: UIViewController {
         if sender.isEnabled, let id = sender.accessibilityIdentifier { sendBarChange(id) }
     }
 
+    func configureTitle(_ title: String?, large: Bool, back: String?) {
+        self.title = title
+        navigationItem.largeTitleDisplayMode = large ? .always : .never
+        navigationItem.backButtonTitle = back
+    }
+
     func configureBarItems(_ raw: String?) {
         guard raw != lastBarItems else { return }
         lastBarItems = raw
@@ -129,6 +135,7 @@ public final class WeltNavStackController: UINavigationController, UINavigationC
     required init?(coder: NSCoder) { nil }
 
     public func syncScreens(_ screens: [WeltScreenViewController], animated: Bool) {
+        navigationBar.prefersLargeTitles = screens.contains { $0.navigationItem.largeTitleDisplayMode == .always }
         let currentKeys = viewControllers.compactMap { ($0 as? WeltScreenViewController)?.screenKey }
         let nextKeys = screens.map(\.screenKey)
         guard currentKeys != nextKeys else { return }

@@ -860,14 +860,8 @@ public final class WeltViewTree {
 
     private func configureNavScreen(node: WeltLiveNode, vc: WeltScreenViewController) {
         vc.configureBarItems(stringProp(node, "barItems"))
-        vc.title = stringProp(node, "title")
-        let largeTitle = boolProp(node, "largeTitle") ?? false
-        vc.navigationItem.largeTitleDisplayMode = largeTitle ? .always : .never
-        let headerShown = boolProp(node, "headerShown") ?? true
-        vc.navigationController?.setNavigationBarHidden(!headerShown, animated: false)
-        if let backTitle = stringProp(node, "backTitle") {
-            vc.navigationItem.backButtonTitle = backTitle
-        }
+        vc.configureTitle(stringProp(node, "title"), large: boolProp(node, "largeTitle") == true,
+                          back: stringProp(node, "backTitle"))
     }
 
     private func reconcileNavigationAndModals() {
@@ -880,11 +874,12 @@ public final class WeltViewTree {
                 return screenVC
             }
             let animated = boolProp(node, "animated") ?? true
-            nav.navigationBar.prefersLargeTitles = screens.contains { $0.navigationItem.largeTitleDisplayMode == .always }
+            let animateBar = animated && !nav.viewControllers.isEmpty &&
+                nav.viewControllers.compactMap { ($0 as? WeltScreenViewController)?.screenKey } != screens.map(\.screenKey)
             nav.syncScreens(screens, animated: animated)
             if let topScreenSlot = node.children.last, let topNode = state.nodes[topScreenSlot] {
                 let headerShown = boolProp(topNode, "headerShown") ?? true
-                nav.setNavigationBarHidden(!headerShown, animated: false)
+                nav.setNavigationBarHidden(!headerShown, animated: animateBar)
             }
         }
 

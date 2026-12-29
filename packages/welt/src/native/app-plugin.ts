@@ -44,10 +44,11 @@ export function phoneAppPlugin(root: string, node = false): Plugin {
       const webOnly = web.routes.map((route) => route.fullPattern).filter((path) => !paths.has(path));
       const nodes = Object.values(phone.byId)
         .filter((node) => node.kind !== "api" && node.kind !== "middleware")
-        .map((node) => ({ ...node, middlewares: [] }));
+        .map((node) => ({ ...node, ...(/\.native\.\w+$/.test(node.file) && { native: true }), middlewares: [] }));
       const byId = Object.fromEntries(nodes.map((node) => [node.id, node]));
       const tree = {
         ...phone,
+        layouts: Object.fromEntries(Object.entries(phone.layouts).map(([k, v]) => [k, byId[v.id]])),
         routes: phone.routes.map((route) => byId[route.id]),
         byId,
         apiRoutes: [],

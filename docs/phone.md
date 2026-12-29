@@ -56,3 +56,17 @@ try {
 - Phone tests run through the same `screen.open`, `tap`, `type`, `choose`, `see`, `gone`, `back`, `scroll`, and `picture` language as web tests (`welt test --target all`).
 - Device capabilities (23 typed services with value refusals, permission checks, and a steerable fake) are available under `welt/device`.
 - Local SQLite persistence on iPhone plugs into `welt/data` through the 5-method `SqliteDriver` interface described in [docs/seams.md](./seams.md).
+
+## What a layout draws around its pages
+
+These rules apply to siblings of Tabs, Slot, Outlet and Stack in a shared layout.
+
+| Layout content | Phone placement |
+| --- | --- |
+| Links and buttons in a header or nav | The first three go on the trailing side of the navigation bar. More holds the rest. An Icon inside a link supplies its icon. |
+| Text, strong or a picture alone in a header or nav | Omitted so the page title stands alone. |
+| Other controls in a header or nav | Above the page. |
+| Footer links and buttons | In a bottom toolbar without tabs. With tabs the footer stays in the page. |
+| Other siblings | Before or after the page, in source order. |
+| `data-phone="content"` or `data-phone="hidden"` | Keep the element in the page or omit it, respectively. |
+| `_layout.native.tsx` | Draw the layout as written. |

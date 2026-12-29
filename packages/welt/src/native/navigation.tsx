@@ -12,6 +12,8 @@ export interface RouteEntry {
   readonly headerShown?: boolean;
   readonly largeTitle?: boolean;
   readonly backTitle?: string;
+  readonly barItems?: string;
+  readonly onChange?: (event: { id: string }) => void;
 }
 
 export interface TabRouteState {
@@ -247,6 +249,8 @@ export function Stack(props: {
         {
           key: entry.key,
           screenKey: entry.key,
+          barItems: entry.barItems,
+          onChange: entry.onChange,
           title: entry.title ?? "",
           headerShown: entry.headerShown ?? true,
           largeTitle: entry.largeTitle ?? false,

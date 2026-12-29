@@ -107,3 +107,47 @@ test("Back to items pops to tab root and top navigation is a no-op", async (t) =
   r.navigate("/items");
   assert.equal(r.getState(), state);
 });
+const bars = (s) =>
+  s
+    .describe()
+    .elements.filter((n) => n.place === "bar" && n.role === "button")
+    .map((n) => n.label);
+test("bars: tabs template puts Settings in the bar and leaves out the project name", async (t) => {
+  const { s, wait, labels } = await mount(t, "tabs", () => ({}));
+  await wait(() => labels().includes("Bump home count"));
+  assert.deepEqual(bars(s), ["Settings"]);
+  assert.ok(!labels().some((n) => n.includes(".app-test-") && !n.startsWith("Home")));
+  s.tap("Settings");
+  await wait(() => labels().includes("Opened as a sheet with its own URL."));
+});
+test("bars: three actions, More, state, content controls and footer toolbar", async (t) => {
+  const { s, wait, labels } = await mount(t, {
+    _layout:
+      'import {Slot,Link} from "welt";import {useState} from "react";export default function Layout(){const [n,set]=useState(0);return <div><header><strong>Brand</strong><input id="filter"/><button onClick={()=>set(n+1)}>Count {n}</button><Link href="/a">A</Link><a href="/a">B</a><Link href="/a">C</Link><Link href="/a">D</Link></header><nav data-phone="content"><button>Keep</button></nav><p data-phone="hidden">Omit</p><Slot/><footer><a href="/a">Tail</a></footer></div>}',
+    index: "export default ()=> <p>Body</p>",
+    a: "export default ()=> <p>Destination</p>",
+  });
+  await wait(() => labels().includes("Body"));
+  assert.deepEqual(bars(s), ["Count 0", "A", "B", "More"]);
+  assert.ok(labels().includes("Keep"));
+  assert.ok(!labels().includes("Brand") && !labels().includes("Omit"));
+  assert.ok(s.describe().elements.some((n) => n.kind === "Toolbar"));
+  assert.ok(s.type("test", "filter").ok);
+  s.tap("Count 0");
+  await wait(() => bars(s).includes("Count 1"));
+  s.tap("More");
+  s.tap("D");
+  await wait(() => labels().includes("Destination"));
+});
+for (const native of [true, false])
+  test("bars: tab footer remains and native layout is untouched " + native, async (t) => {
+    const { s, wait, labels } = await mount(t, {
+      [native ? "_layout.native" : "_layout"]:
+        'import {Tabs} from "welt";export default ()=> <div><nav><button>Top</button></nav><Tabs items={[{id:"home",href:"/",label:"Home"}]}/><footer><button>Bottom</button></footer></div>',
+      index: "export default ()=> <p>Body</p>",
+    });
+    await wait(() => labels().includes("Body"));
+    assert.deepEqual(bars(s), native ? [] : ["Top"]);
+    assert.ok(labels().includes("Bottom") && labels().includes("Top"));
+    assert.ok(!s.describe().elements.some((n) => n.kind === "Toolbar"));
+  });

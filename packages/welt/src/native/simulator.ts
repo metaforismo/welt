@@ -147,6 +147,7 @@ export interface SimulatorFrameEntry {
 }
 
 export interface SimulatorElementDescription {
+  readonly place?: "bar";
   readonly slot: number;
   readonly kind: string;
   readonly role: string;
@@ -1400,23 +1401,32 @@ export async function createSimulatorSession(
     return evaluated;
   };
 
-  const activeTitle = (): string | null => {
+  const activeScreen = (): SimNode | null => {
     for (const slot of rootChildren) {
       const tabs = nodes.get(slot);
       if (tabs?.kind !== WireElementKind.TabBar) continue;
       const item = nodes.get(tabs.children[Number(tabs.props.activeTab ?? 0)]!);
       const stack = nodes.get(item?.children[0] ?? -1);
-      const title = nodes.get(stack?.children.at(-1) ?? -1)?.props.title;
-      if (typeof title === "string") return title;
+      const screen = nodes.get(stack?.children.at(-1) ?? -1);
+      if (screen) return screen;
     }
     for (const n of nodes.values()) {
       if (n.kind === WireElementKind.NavStack && n.children.length > 0) {
         const top = nodes.get(n.children[n.children.length - 1]!);
-        if (top && typeof top.props["title"] === "string") return top.props["title"];
+        if (top && typeof top.props["title"] === "string") return top;
       }
     }
     return null;
   };
+
+  type BarButton = {id:string;title:string;disabled:boolean;items?:BarButton[]};
+  let menu: SimNode | undefined;
+  function barButtons(screen:SimNode | null): BarButton[] {
+    const raw=screen?.props.barItems;
+    if(typeof raw!=="string")return [];
+    const items:BarButton[]=JSON.parse(raw);
+    return menu===screen?items.at(-1)?.items??items:items;
+  }
 
   function* documentOrder(): Generator<SimNode> {
     const stack = rootChildren.slice().reverse();
@@ -1537,7 +1547,12 @@ export async function createSimulatorSession(
           }
         }
       }
-      const title = activeTitle();
+      const screen=activeScreen();
+      const title=typeof screen?.props.title==="string"?screen.props.title:null;
+      if(screen)for(const item of barButtons(screen)) elements.push({
+        slot:screen.slot,kind:"Button",role:"button",place:"bar",label:item.title,testID:item.id,
+        interactive:!item.disabled,value:null,frame:{x:0,y:0,width:0,height:0}
+      });
       const summary = [
         title ? `Screen: ${title}` : "Screen",
         ...elements
@@ -1554,6 +1569,14 @@ export async function createSimulatorSession(
     },
 
     tap(target): SimulatorActionResult {
+      const screen=activeScreen();
+      const button=barButtons(screen).find(b=>b.title===target || b.id===target);
+      if(screen && button && !button.disabled){
+        menu=button.items?screen:undefined;
+        if(!menu)mounted.dispatchEvent(screen.slot,screen.gen,"change",JSON.stringify({id:button.id}));
+        runLayout();
+        return {ok:true,targetSlot:screen.slot};
+      }
       // Check tab target like "tab-catalog" or tab title
       if (typeof target === "string") {
         for (const n of documentOrder()) {

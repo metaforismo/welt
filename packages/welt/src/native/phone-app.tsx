@@ -1,5 +1,6 @@
 import {
   Children,
+  Fragment,
   Component,
   cloneElement,
   createContext,
@@ -31,6 +32,7 @@ import {
   type RouterStore,
 } from "./navigation.js";
 
+import { Toolbar, type ToolbarItem } from "./elements.js";
 export { useRouter };
 
 interface PageModule {
@@ -250,6 +252,78 @@ function Screen({
   );
 }
 
+export function Icon(_props: { name: string }) {
+  return null;
+}
+
+function layoutBars(frame: Frame, router: RouterStore) {
+  const top: (ToolbarItem & { items?: ToolbarItem[]; side: string })[] = [];
+  const bottom: ToolbarItem[] = [];
+  const actions = new Map<string, () => void>();
+  const onChange = ({ id }: { id: string }) => actions.get(id)?.();
+  function contents(children: ReactNode, items?: ToolbarItem[]): ReactNode {
+    return Children.map(children, (child) => {
+      if (
+        !isValidElement<
+          React.ComponentProps<"a"> & { disabled?: boolean; sheet?: boolean; "data-phone"?: string }
+        >(child)
+      )
+        return items ? null : child;
+      const { type, props } = child;
+      if (props["data-phone"] === "hidden") return null;
+      if (props["data-phone"] === "content") return child;
+      if (type === Fragment) return contents(props.children, items);
+      if (type === "header" || type === "nav") return contents(props.children, top);
+      if (type === "footer" && !frame.items) return contents(props.children, bottom);
+      if (!items) return child;
+      if (type === Link || type === "a" || type === "button") {
+        const id = "s" + (actions.size + 1);
+        let icon: string | undefined;
+        Children.forEach(props.children, (c) => {
+          if (isValidElement<{ name: string }>(c) && c.type === Icon) icon = c.props.name;
+        });
+        items.push({
+          id,
+          title: text(props.children) || props["aria-label"],
+          icon,
+          disabled: !!props.disabled,
+          ...(items === top && { side: "trailing" }),
+        });
+        actions.set(id, () => {
+          if (props.disabled) return;
+          const event = {
+            defaultPrevented: false,
+            preventDefault() {
+              this.defaultPrevented = true;
+            },
+            stopPropagation() {},
+          };
+          props.onClick?.(event as React.MouseEvent<HTMLAnchorElement>);
+          if (!event.defaultPrevented && props.href)
+            router.navigate(props.href, props.sheet ? { presentation: "sheet" } : undefined);
+        });
+        return null;
+      }
+      if (type === "img") return null;
+      return props.children ? contents(props.children, items) : child;
+    });
+  }
+  const before = contents(frame.before),
+    after = contents(frame.after);
+  if (top.length > 3)
+    top.push({ id: "more", title: "More", side: "trailing", disabled: false, items: top.splice(3) });
+  return {
+    before,
+    after: (
+      <>
+        {after}
+        {bottom.length > 0 && <Toolbar items={bottom} onAction={onChange} />}
+      </>
+    ),
+    buttons: top.length ? { barItems: JSON.stringify(top), onChange } : {},
+  };
+}
+
 function Navigation({
   app,
   frame,
@@ -280,7 +354,10 @@ function Navigation({
     const tab = state.tabs[state.activeTab];
     if (tab && !visited.has(tab.id)) setVisited(new Set([...visited, tab.id]));
   }, [state, visited]);
-  const named = (entry: RouteEntry) => ({ ...entry, title: titles[entry.key]?.title ?? entry.title });
+  const { before, after, buttons } = (app.tree.layouts._layout as { native?: boolean })?.native
+    ? { ...frame, buttons: {} }
+    : layoutBars(frame, router);
+  const named = (entry: RouteEntry) => ({ ...entry, ...buttons, title: titles[entry.key]?.title ?? entry.title });
   function render(entry: RouteEntry) {
     const match = matcher.match(entry.pathname);
     const route = match?.route ?? app.tree.notFounds["+not-found"];
@@ -296,9 +373,9 @@ function Navigation({
     }
     return (
       <>
-        {frame.before}
+        {before}
         {child}
-        {frame.after}
+        {after}
       </>
     );
   }

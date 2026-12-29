@@ -41,6 +41,7 @@ export {
 export {
   createNodeSqliteDriver,
   createBunSqliteDriver,
+  createPhoneSqliteDriver,
   createSqliteDriver,
   createSqliteBackend,
 } from "./sqlite.js";

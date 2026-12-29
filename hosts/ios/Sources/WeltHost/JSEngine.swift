@@ -41,10 +41,12 @@ public final class WeltJSEngine: NSObject {
     private let readySem = DispatchSemaphore(value: 0)
     private var vm: JSVirtualMachine?
     private var context: JSContext?
+    private var pendingEvalError: WeltJSError?
     private var stopped = false
 
     private var nextTimerId: Int32 = 1
     private var timers: [Int32: Timer] = [:]
+    private let sqliteRegistry = WeltSqliteRegistry()
     private let bootTime = ProcessInfo.processInfo.systemUptime
 
     public init(isDevelopment: Bool = true) {
@@ -73,6 +75,7 @@ public final class WeltJSEngine: NSObject {
                 timer.invalidate()
             }
             self.timers.removeAll()
+            self.sqliteRegistry.closeAll()
             self.context = nil
             self.vm = nil
             if let rl = self.runLoop {
@@ -91,12 +94,17 @@ public final class WeltJSEngine: NSObject {
         performOnJSThread { [weak self] in
             guard let self, let ctx = self.context else { return }
             ctx.exception = nil
+            self.pendingEvalError = nil
             let url = URL(string: sourceURL) ?? URL(fileURLWithPath: sourceURL)
             let result = ctx.evaluateScript(script, withSourceURL: url)
             if let ex = ctx.exception {
                 let err = Self.parseJSException(ex, fallbackFile: sourceURL)
                 ctx.exception = nil
+                self.pendingEvalError = nil
                 self.delegate?.jsEngine(self, didEncounterError: err)
+                completion?(.failure(err))
+            } else if let err = self.pendingEvalError {
+                self.pendingEvalError = nil
                 completion?(.failure(err))
             } else {
                 completion?(.success(result?.toString() ?? "undefined"))
@@ -147,6 +155,7 @@ public final class WeltJSEngine: NSObject {
             ctx.exceptionHandler = { [weak self] _, exception in
                 guard let self, let ex = exception else { return }
                 let err = Self.parseJSException(ex, fallbackFile: "bundle.js")
+                self.pendingEvalError = err
                 self.delegate?.jsEngine(self, didEncounterError: err)
             }
 
@@ -430,6 +439,133 @@ public final class WeltJSEngine: NSObject {
         }
         ctx.setObject(reportErrBlock, forKeyedSubscript: "__weltReportError" as NSString)
 
+        // System SQLite3 bridge (runs off the main thread on a per-connection serial queue, bound params only)
+        let sqliteOpenBlock: @convention(block) (String, JSValue) -> Void = { [weak self] filename, cb in
+            guard let self else { return }
+            let managed = JSManagedValue(value: cb)
+            self.vm?.addManagedReference(managed, withOwner: self)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = self.sqliteRegistry.open(filename: filename)
+                self.performOnJSThread { [weak self] in
+                    guard let self else { return }
+                    switch res {
+                    case .success(let handle):
+                        managed?.value?.call(withArguments: [["ok": true, "handle": Int(handle)]])
+                    case .failure(let err):
+                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                    }
+                    self.vm?.removeManagedReference(managed, withOwner: self)
+                }
+            }
+        }
+        ctx.setObject(sqliteOpenBlock, forKeyedSubscript: "__weltSqliteOpen" as NSString)
+
+        let sqliteExecBlock: @convention(block) (Int32, String, JSValue) -> Void = { [weak self] handle, sql, cb in
+            guard let self else { return }
+            let managed = JSManagedValue(value: cb)
+            self.vm?.addManagedReference(managed, withOwner: self)
+            guard let conn = self.sqliteRegistry.connection(for: handle) else {
+                managed?.value?.call(withArguments: [["ok": false, "code": "CLOSED", "error": "SQLite handle not found."]])
+                self.vm?.removeManagedReference(managed, withOwner: self)
+                return
+            }
+            conn.exec(sql) { result in
+                self.performOnJSThread { [weak self] in
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        managed?.value?.call(withArguments: [["ok": true, "mainThread": conn.lastRanOnMainThread]])
+                    case .failure(let err):
+                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                    }
+                    self.vm?.removeManagedReference(managed, withOwner: self)
+                }
+            }
+        }
+        ctx.setObject(sqliteExecBlock, forKeyedSubscript: "__weltSqliteExec" as NSString)
+
+        let sqliteQueryBlock: @convention(block) (Int32, String, String, JSValue) -> Void = { [weak self] handle, sql, paramsJSON, cb in
+            guard let self else { return }
+            let managed = JSManagedValue(value: cb)
+            self.vm?.addManagedReference(managed, withOwner: self)
+            guard let conn = self.sqliteRegistry.connection(for: handle) else {
+                managed?.value?.call(withArguments: [["ok": false, "code": "CLOSED", "error": "SQLite handle not found."]])
+                self.vm?.removeManagedReference(managed, withOwner: self)
+                return
+            }
+            var parsed: [WeltSqlValue] = []
+            if let data = paramsJSON.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+                parsed = arr.map { WeltSqlValue.fromAny($0) }
+            }
+            conn.query(sql, params: parsed) { result in
+                self.performOnJSThread { [weak self] in
+                    guard let self else { return }
+                    switch result {
+                    case .success(let rows):
+                        managed?.value?.call(withArguments: [["ok": true, "rows": rows, "mainThread": conn.lastRanOnMainThread]])
+                    case .failure(let err):
+                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                    }
+                    self.vm?.removeManagedReference(managed, withOwner: self)
+                }
+            }
+        }
+        ctx.setObject(sqliteQueryBlock, forKeyedSubscript: "__weltSqliteQuery" as NSString)
+
+        let sqliteRunBlock: @convention(block) (Int32, String, String, JSValue) -> Void = { [weak self] handle, sql, paramsJSON, cb in
+            guard let self else { return }
+            let managed = JSManagedValue(value: cb)
+            self.vm?.addManagedReference(managed, withOwner: self)
+            guard let conn = self.sqliteRegistry.connection(for: handle) else {
+                managed?.value?.call(withArguments: [["ok": false, "code": "CLOSED", "error": "SQLite handle not found."]])
+                self.vm?.removeManagedReference(managed, withOwner: self)
+                return
+            }
+            var parsed: [WeltSqlValue] = []
+            if let data = paramsJSON.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+                parsed = arr.map { WeltSqlValue.fromAny($0) }
+            }
+            conn.run(sql, params: parsed) { result in
+                self.performOnJSThread { [weak self] in
+                    guard let self else { return }
+                    switch result {
+                    case .success(let changes):
+                        managed?.value?.call(withArguments: [["ok": true, "changes": changes, "mainThread": conn.lastRanOnMainThread]])
+                    case .failure(let err):
+                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                    }
+                    self.vm?.removeManagedReference(managed, withOwner: self)
+                }
+            }
+        }
+        ctx.setObject(sqliteRunBlock, forKeyedSubscript: "__weltSqliteRun" as NSString)
+
+        let sqliteCloseBlock: @convention(block) (Int32, JSValue) -> Void = { [weak self] handle, cb in
+            guard let self else { return }
+            let managed = JSManagedValue(value: cb)
+            self.vm?.addManagedReference(managed, withOwner: self)
+            guard let conn = self.sqliteRegistry.remove(handle: handle) else {
+                managed?.value?.call(withArguments: [["ok": true]])
+                self.vm?.removeManagedReference(managed, withOwner: self)
+                return
+            }
+            conn.close { result in
+                self.performOnJSThread { [weak self] in
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        managed?.value?.call(withArguments: [["ok": true, "mainThread": conn.lastRanOnMainThread]])
+                    case .failure(let err):
+                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                    }
+                    self.vm?.removeManagedReference(managed, withOwner: self)
+                }
+            }
+        }
+        ctx.setObject(sqliteCloseBlock, forKeyedSubscript: "__weltSqliteClose" as NSString)
+
         // Bootstrap standard JS shims on top of native primitives
         let bootstrap = """
         (function(g) {
@@ -536,6 +672,128 @@ public final class WeltJSEngine: NSObject {
               return out;
             };
           }
+          if (typeof g.btoa === 'undefined') {
+            var B64_ENC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+            g.btoa = function(input) {
+              var str = String(input);
+              var output = '';
+              for (var block = 0, charCode, i = 0, map = B64_ENC;
+                   str.charAt(i | 0) || (map = '=', i % 1);
+                   output += map.charAt(63 & block >> 8 - i % 1 * 8)) {
+                charCode = str.charCodeAt(i += 3 / 4);
+                block = block << 8 | charCode;
+              }
+              return output;
+            };
+          }
+          g.__weltCreatePhoneSqliteDriver = function(filename) {
+            var target = filename || 'welt.sqlite';
+            var openPromise = new Promise(function(resolve, reject) {
+              __weltSqliteOpen(String(target), function(res) {
+                if (res && res.ok) resolve(res.handle);
+                else reject(new Error((res && res.error) || 'Failed to open SQLite database.'));
+              });
+            });
+            var txDepth = 0;
+            var txChain = Promise.resolve();
+            function encodeParams(params) {
+              var list = Array.isArray(params) ? params : [];
+              return JSON.stringify(list.map(function(v) {
+                if (typeof v === 'bigint') return Number(v);
+                if (v instanceof Uint8Array) {
+                  var bin = '';
+                  for (var i = 0; i < v.length; i++) bin += String.fromCharCode(v[i]);
+                  return { __weltBlobBase64: g.btoa ? g.btoa(bin) : '' };
+                }
+                return v === undefined ? null : v;
+              }));
+            }
+            function decodeRow(row) {
+              var out = {};
+              var keys = Object.keys(row || {});
+              for (var i = 0; i < keys.length; i++) {
+                var k = keys[i];
+                var v = row[k];
+                if (v && typeof v === 'object' && typeof v.__weltBlobBase64 === 'string') {
+                  var bin = g.atob(v.__weltBlobBase64);
+                  var bytes = new Uint8Array(bin.length);
+                  for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+                  out[k] = bytes;
+                } else {
+                  out[k] = v;
+                }
+              }
+              return out;
+            }
+            function execSql(sql) {
+              return openPromise.then(function(handle) {
+                return new Promise(function(resolve, reject) {
+                  __weltSqliteExec(handle, String(sql), function(res) {
+                    if (res && res.ok) resolve();
+                    else reject(new Error((res && res.error) || 'SQLite exec failed.'));
+                  });
+                });
+              });
+            }
+            return {
+              kind: 'phone-sqlite',
+              exec: execSql,
+              query: function(sql, params) {
+                return openPromise.then(function(handle) {
+                  return new Promise(function(resolve, reject) {
+                    __weltSqliteQuery(handle, String(sql), encodeParams(params), function(res) {
+                      if (res && res.ok) resolve((res.rows || []).map(decodeRow));
+                      else reject(new Error((res && res.error) || 'SQLite query failed.'));
+                    });
+                  });
+                });
+              },
+              run: function(sql, params) {
+                return openPromise.then(function(handle) {
+                  return new Promise(function(resolve, reject) {
+                    __weltSqliteRun(handle, String(sql), encodeParams(params), function(res) {
+                      if (res && res.ok) resolve({ changes: Number(res.changes || 0) });
+                      else reject(new Error((res && res.error) || 'SQLite run failed.'));
+                    });
+                  });
+                });
+              },
+              transaction: function(fn) {
+                function runTx() {
+                  var isOuter = txDepth === 0;
+                  var sp = 'welt_sp_' + txDepth;
+                  txDepth++;
+                  return execSql(isOuter ? 'BEGIN IMMEDIATE' : 'SAVEPOINT ' + sp)
+                    .then(function() { return Promise.resolve().then(fn); })
+                    .then(function(val) {
+                      return execSql(isOuter ? 'COMMIT' : 'RELEASE SAVEPOINT ' + sp).then(function() {
+                        txDepth--;
+                        return val;
+                      });
+                    }, function(err) {
+                      return execSql(isOuter ? 'ROLLBACK' : 'ROLLBACK TO SAVEPOINT ' + sp).then(
+                        function() { txDepth--; throw err; },
+                        function() { txDepth--; throw err; }
+                      );
+                    });
+                }
+                if (txDepth > 0) return runTx();
+                var next = txChain.then(runTx, runTx);
+                txChain = next.then(function() {}, function() {});
+                return next;
+              },
+              close: function() {
+                return openPromise.then(function(handle) {
+                  return new Promise(function(resolve, reject) {
+                    __weltSqliteClose(handle, function(res) {
+                      if (res && res.ok) resolve();
+                      else reject(new Error((res && res.error) || 'SQLite close failed.'));
+                    });
+                  });
+                });
+              }
+            };
+          };
         })(globalThis);
         """
         ctx.evaluateScript(bootstrap, withSourceURL: URL(string: "welt-bootstrap.js"))

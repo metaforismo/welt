@@ -146,9 +146,21 @@ export async function createBunSqliteDriver(filename = ":memory:"): Promise<Sqli
 }
 
 /**
- * Opens the native built-in SQLite driver for the active runtime (Bun `bun:sqlite` or Node `node:sqlite`).
+ * Opens the native built-in SQLite driver for the active runtime (phone host, Bun `bun:sqlite`, or Node `node:sqlite`).
  */
+export function createPhoneSqliteDriver(filename = "welt.sqlite"): SqliteDriver {
+  const g = globalThis as Record<string, unknown>;
+  const factory = g["__weltCreatePhoneSqliteDriver"];
+  if (typeof factory !== "function") {
+    throw new Error("Phone SQLite bridge is unavailable outside the native iOS host.");
+  }
+  return (factory as (name: string) => SqliteDriver)(filename);
+}
+
 export async function createSqliteDriver(filename = ":memory:"): Promise<SqliteDriver> {
+  if (typeof (globalThis as Record<string, unknown>)["__weltCreatePhoneSqliteDriver"] === "function") {
+    return createPhoneSqliteDriver(filename);
+  }
   if ("Bun" in globalThis) {
     return createBunSqliteDriver(filename);
   }

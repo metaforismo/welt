@@ -24,7 +24,8 @@ let package = Package(
         .target(
             name: "WeltHost",
             dependencies: ["CWeltLayout", "WeltProtocol"],
-            path: "Sources/WeltHost"
+            path: "Sources/WeltHost",
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .testTarget(
             name: "WeltHostTests",

@@ -1,0 +1,177 @@
+{
+  "magic": 1464620099,
+  "version": 1,
+  "vectors": [
+    {
+      "name": "valid_initial_tree",
+      "sequence": "main",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAgAAAAgAAAAIAEAALAAAAAHAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAIAAAAAEAAAABAAAAAQAAAAEAAAABAAAAAAAAACAAAABuAAAAAQAAAAIAAAABAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAGAAAAAgAAAAEAAAABAAAAAAAAAAAAAACOAAAAGgAAAAcAAAACAAAAAQAAAAAAAAAAAAAAAAAAAKgAAAAIAAAACAAAAAEAAAABAAAAgQAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAQAAAAEAAAAAAAAAAAAAAP////8AAAAAAAAAAAMAAAACAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAQADAAEAAAADAAMAAgAAABcAAQAAAIBBKgAEAP////8GAAAABgAEAHRlc3RJRAkAAAByb290LXZpZXcHAAEAZW5hYmxlZAEFAAIAY291bnQqAAAABQADAHJhdGlvAAAAAAAA+D8EAAUAdGFncwIAAAABAAAAYQEAAABiBAAGAG1ldGEHAAAAeyJrIjoxfUhlbGxvIFdlbHQg8J+MjSDZhdix2K3YqNinMwABAAAAiEE=",
+      "expectOk": true,
+      "expectedRootChildren": [
+        1
+      ],
+      "expectedNodeCount": 2,
+      "expectedTextSlot2": "Hello Welt 🌍 مرحبا",
+      "expectedSelectableSlot2": true
+    },
+    {
+      "name": "valid_update_move_retire_reuse",
+      "sequence": "main",
+      "bytesBase64": "Q1RMVwEAAAACAAAAAAAAAAcAAAAgAAAAAAEAAEwAAAABAAAAAwAAAAEAAAALAAAAAAAAAAAAAAAAAAAAIgAAAAMAAAADAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAABQAAAAMAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAACAAAAAQAAAAEAAAAAAAAA/////wAAAAAiAAAAHAAAAAQAAAADAAAAAQAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAMAAAACAAAACQAAAAAAAAAAAAAAPgAAAA4AAAADAAAAAwAAAAIAAAABAAAAAQAAAP////8AAAAAAAAAAAIAAAAFAAQAdGl0bGUEAAAAU2F2ZQgAAQBkaXNhYmxlZAACAAAABQACAGNvdW50YwAAAAcAAABlbmFibGVkAQAAAAUAAQB2YWx1ZQE=",
+      "expectOk": true,
+      "expectedRootChildren": [
+        1
+      ],
+      "expectedNodeCount": 3,
+      "expectedSlot1Children": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "invalid_stale_handle_atomic_rollback",
+      "sequence": "main",
+      "bytesBase64": "Q1RMVwEAAAADAAAAAAAAAAMAAAAgAAAAgAAAAAUAAAABAAAABAAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAAEAAAAAQAAAAAAAAAAAAAA/////wAAAAAAAAAABgAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAUAAABzdGFsZQ==",
+      "expectOk": false,
+      "expectedErrorCode": "STALE_HANDLE",
+      "expectedRowIndex": 2,
+      "expectedNodeCountAfter": 3
+    },
+    {
+      "name": "valid_reset_empty",
+      "sequence": "main",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAQAAAAAAAAAgAAAAIAAAAAAAAAA=",
+      "expectOk": true,
+      "expectedRootChildren": [],
+      "expectedNodeCount": 0
+    },
+    {
+      "name": "invalid_buffer_too_short",
+      "sequence": "fresh",
+      "bytesBase64": "AAAAAAAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "BUFFER_TOO_SHORT",
+      "expectedRowIndex": -1
+    },
+    {
+      "name": "invalid_bad_magic",
+      "sequence": "fresh",
+      "bytesBase64": "776t3gEAAAABAAAAAAAAAAIAAAAgAAAAYAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAABAAAAAQAAAAAAAAAAAAAA/////wAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "BAD_MAGIC",
+      "expectedRowIndex": -1
+    },
+    {
+      "name": "invalid_unsupported_version",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMV2MAAAABAAAAAAAAAAIAAAAgAAAAYAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAABAAAAAQAAAAAAAAAAAAAA/////wAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "UNSUPPORTED_VERSION",
+      "expectedRowIndex": -1
+    },
+    {
+      "name": "invalid_zero_seq",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAAAAAAAAAAAAAIAAAAgAAAAYAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAABAAAAAQAAAAAAAAAAAAAA/////wAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "NON_MONOTONIC_SEQ",
+      "expectedRowIndex": -1
+    },
+    {
+      "name": "invalid_header_flags",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAEAAAAAIAAAAgAAAAYAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAABAAAAAQAAAAAAAAAAAAAA/////wAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "INVALID_FLAGS",
+      "expectedRowIndex": -1
+    },
+    {
+      "name": "invalid_trailing_bytes",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAIAAAAgAAAAYAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAABAAAAAQAAAAAAAAAAAAAA/////wAAAAAAAAAAAAE=",
+      "expectOk": false,
+      "expectedErrorCode": "INVALID_HEADER",
+      "expectedRowIndex": -1
+    },
+    {
+      "name": "invalid_unknown_opcode",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAIAAAAgAAAAYAAAAAAAAABjAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAABAAAAAQAAAAAAAAAAAAAA/////wAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "UNKNOWN_OPCODE",
+      "expectedRowIndex": 0
+    },
+    {
+      "name": "invalid_payload_oob",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAIAAAAgAAAAYAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAA5wMAAAMAAAABAAAAAQAAAAAAAAAAAAAA/////wAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "PAYLOAD_OUT_OF_BOUNDS",
+      "expectedRowIndex": 0
+    },
+    {
+      "name": "invalid_utf8_in_text",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAIAAAAgAAAAYAAAAAQAAAABAAAAAQAAAAEAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAYAAAABAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAEAAAA//5jZA==",
+      "expectOk": false,
+      "expectedErrorCode": "INVALID_UTF8",
+      "expectedRowIndex": 1
+    },
+    {
+      "name": "invalid_nan_in_style",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAEAAAAgAAAAQAAAAAgAAAAHAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAACAAAAAwAAQAAAMB/",
+      "expectOk": false,
+      "expectedErrorCode": "INVALID_STYLE_RECORD",
+      "expectedRowIndex": 0
+    },
+    {
+      "name": "invalid_cycle_insert",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAQAAAAgAAAAoAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAACAAAAAQAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAIAAAABAAAAAQAAAAEAAAD/////AAAAAAAAAAADAAAAAQAAAAEAAAACAAAAAQAAAP////8AAAAAAAAAAA==",
+      "expectOk": false,
+      "expectedErrorCode": "CYCLE_DETECTED",
+      "expectedRowIndex": 3
+    },
+    {
+      "name": "invalid_double_create",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAIAAAAgAAAAYAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAABAAAAAgAAAAEAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "SLOT_ALREADY_ALIVE",
+      "expectedRowIndex": 1
+    },
+    {
+      "name": "invalid_non_monotonic_gen",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAMAAAAgAAAAgAAAAAAAAAABAAAAAQAAAAIAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAABAAAAAgAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAEAAAACAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "expectOk": false,
+      "expectedErrorCode": "NON_MONOTONIC_GEN",
+      "expectedRowIndex": 2
+    },
+    {
+      "name": "invalid_index_oob",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAIAAAAgAAAAYAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAABAAAAAQAAAAAAAAAAAAAABQAAAAAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "INDEX_OUT_OF_BOUNDS",
+      "expectedRowIndex": 1
+    },
+    {
+      "name": "invalid_unknown_style_id",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAEAAAAgAAAAQAAAAAAAAAABAAAAAQAAAAEAAAABAAAATQAAAAAAAAAAAAAAAAAAAA==",
+      "expectOk": false,
+      "expectedErrorCode": "UNKNOWN_STYLE_ID",
+      "expectedRowIndex": 0
+    },
+    {
+      "name": "invalid_event_mask",
+      "sequence": "fresh",
+      "bytesBase64": "Q1RMVwEAAAABAAAAAAAAAAIAAAAgAAAAYAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAABAAAAAQAAAAAAAIAAAAAAAAAAAAAAAAAAAAAA",
+      "expectOk": false,
+      "expectedErrorCode": "INVALID_EVENT_MASK",
+      "expectedRowIndex": 1
+    }
+  ]
+}

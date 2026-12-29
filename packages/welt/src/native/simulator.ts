@@ -1495,7 +1495,10 @@ export async function createSimulatorSession(
             n.props["placeholder"] ??
             (n.kind === WireElementKind.Text || n.kind === WireElementKind.Button ? collectPlainText(n) : ""),
         );
+        const { accessibilityValueNow: now, accessibilityValueMin: min, accessibilityValueMax: max } = n.props;
         const value = typeof n.props.accessibilityValue === "string" ? n.props.accessibilityValue :
+          typeof now === "number" ? (typeof min === "number" && typeof max === "number" && max > min
+            ? Math.round((now - min) / (max - min) * 100) + "%" : String(now)) :
           n.kind === WireElementKind.TextField || n.kind === WireElementKind.TextArea || n.kind === WireElementKind.SearchField
             ? String(n.props["value"] ?? "")
             : n.kind === WireElementKind.Switch

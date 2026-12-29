@@ -57,6 +57,8 @@ Pickers and menus size to their contents. An empty compact date or time field sh
 
 Phone borders support physical and logical sides. All sides share the first color, and dotted or dashed lines appear solid.
 
+A range such as `<div role="slider" aria-valuenow={3} aria-valuemin={1} aria-valuemax={5} />` reads as 50%. Set `aria-valuetext` to supply the spoken words.
+
 ## Native-only seams
 
 - Phone tests run through the same `screen.open`, `tap`, `type`, `choose`, `see`, `gone`, `back`, `scroll`, and `picture` language as web tests (`welt test --target all`).

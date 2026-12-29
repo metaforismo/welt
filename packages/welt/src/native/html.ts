@@ -910,7 +910,7 @@ export function accessibility(tag: string, p: Props, out: Props) {
   if (p["aria-valuemin"] != null) out.accessibilityValueMin = Number(p["aria-valuemin"]);
   if (p["aria-valuemax"] != null) out.accessibilityValueMax = Number(p["aria-valuemax"]);
   if (p["aria-valuenow"] != null) out.accessibilityValueNow = Number(p["aria-valuenow"]);
-  const value = p["aria-valuetext"] ?? p["aria-valuenow"];
+  const value = p["aria-valuetext"];
   if (value != null) out.accessibilityValue = String(value);
   if (p["aria-live"] === "polite" || p["aria-live"] === "assertive") out.accessibilityLiveRegion = p["aria-live"];
   if (p.lang) out.accessibilityLanguage = p.lang;

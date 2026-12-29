@@ -67,7 +67,7 @@ for (const [attr, value, key, expected = value] of [
   ["aria-pressed", true, "accessibilityPressed"],
   ["aria-disabled", "true", "disabled", true],
   ["aria-current", "page", "selected", true],
-  ["aria-valuenow", 4, "accessibilityValue", "4"],
+  ["aria-valuenow", 4, "accessibilityValueNow", 4],
   ["aria-valuemin", 1, "accessibilityValueMin"],
   ["aria-valuemax", 7, "accessibilityValueMax"],
   ["aria-valuetext", "Four", "accessibilityValue"],
@@ -209,4 +209,14 @@ test("opening a disclosure registers table descendants and their references", t 
   app.update(page(true));
   assert.equal(get("cell").kind, 1);
   assert.equal(get("read").props.accessibilityLabel, "Name");
+});
+
+for (const [now, min, max, text, expected] of [
+  [40, 0, 100, undefined, "40%"], [3, 1, 5, undefined, "50%"],
+  [7, undefined, undefined, undefined, "7"], [3, 1, 5, "Three of five", "Three of five"],
+  [3, 5, 5, undefined, "3"],
+]) test("spoken value " + expected, async t => {
+  const page = box({ "aria-valuenow":now, "aria-valuemin":min, "aria-valuemax":max, "aria-valuetext":text });
+  assert.equal(mount(t,page).get("node").props.accessibilityValue, text);
+  assert.equal((await screen(t,page)).describe().elements[0].value, expected);
 });

@@ -39,6 +39,7 @@ export interface IosConfig {
 }
 
 export interface WeltConfig {
+  readonly phone?: { server?: string; scheme?: string; domains?: readonly string[] };
   /** Directory containing file routes. Defaults to "app". */
   readonly routesDir?: string;
   /** Output directory relative to root. Defaults to "dist". */
@@ -51,6 +52,7 @@ export interface WeltConfig {
 }
 
 export interface ResolvedWeltConfig {
+  readonly phone?: WeltConfig["phone"];
   readonly root: string;
   readonly routesDir: string;
   readonly outDir: string;
@@ -130,6 +132,7 @@ export function resolveWeltConfig(root: string, user: WeltConfig = {}): Resolved
       csrfProtection: user.security?.csrfProtection ?? true,
       cspDirectives: user.security?.cspDirectives ?? {},
     },
+    phone: user.phone,
     ios: validateIosConfig(user.ios),
   };
 }

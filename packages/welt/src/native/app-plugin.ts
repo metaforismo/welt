@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Plugin } from "vite";
+import { parseSync, type Plugin } from "vite";
 import { loadWeltConfig } from "../config.js";
 import { discoverRouteTree } from "../router/scan.js";
 import { isServerOnlySpecifier, stripServerExportsFromRoute } from "../vite/ast.js";
@@ -14,7 +14,7 @@ const runtime = fileURLToPath(new URL("./phone-app.js", import.meta.url));
 const renderer = fileURLToPath(new URL("./renderer.js", import.meta.url));
 const jsx = "\0virtual:welt/phone-jsx";
 
-export function phoneAppPlugin(root: string, node = false): Plugin {
+export function phoneAppPlugin(root: string, node = false, release = false): Plugin {
   const files = new Set<string>();
   const base = realpathSync(root);
   return {
@@ -40,6 +40,34 @@ export function phoneAppPlugin(root: string, node = false): Plugin {
       const config = await loadWeltConfig(base);
       const phone = await discoverRouteTree(config, { platform: "ios" });
       const web = await discoverRouteTree(config);
+      const settings = { ...config.phone };
+      const loadersById: string[] = [];
+      if (settings.server) {
+        const url = new URL(settings.server);
+        const host = url.hostname;
+        const privateHost =
+          /^(localhost|127\.0\.0\.1|\[::1\]|.+\.local)$/.test(host) ||
+          /^(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(host);
+        if (
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          (url.protocol !== "https:" && (release || url.protocol !== "http:" || !privateHost))
+        )
+          this.error(
+            "phone.server requires HTTPS in release builds. Development HTTP is limited to local servers.",
+          );
+        settings.server = url.href.replace(/\/$/, "");
+        for (const route of Object.values(web.byId)) {
+          if (route.kind !== "layout" && (route.mode === "client" || !["page", "sheet"].includes(route.kind)))
+            continue;
+          const file = resolve(base, route.file);
+          const exports = parseSync(file, readFileSync(file, "utf8")).module.staticExports;
+          if (exports.some((e) => e.entries.some((v) => !v.isType && v.exportName.name === "loader")))
+            loadersById.push(route.id);
+        }
+      }
       const paths = new Set(phone.routes.map((route) => route.fullPattern));
       const webOnly = web.routes.map((route) => route.fullPattern).filter((path) => !paths.has(path));
       const webSegments = web.routes.filter((r) => webOnly.includes(r.fullPattern)).map((r) => r.segments);
@@ -61,6 +89,9 @@ export function phoneAppPlugin(root: string, node = false): Plugin {
         return JSON.stringify(node.id) + ": () => import(" + JSON.stringify("/" + node.file) + ")";
       });
       return `export const tree = ${JSON.stringify(tree)};
+        export const phone = ${JSON.stringify(settings)};
+        export const loaderIds = ${JSON.stringify(loadersById)};
+        export const dataModule = ${settings.server ? "()=>import(" + JSON.stringify(fileURLToPath(new URL("./phone-data.js", import.meta.url))) + ")" : "undefined"};
         export const modules = {${loaders.join(",\n")}};
         export const webOnly = ${JSON.stringify(webOnly)};
         import { PhoneApp } from ${JSON.stringify(runtime)};
@@ -71,7 +102,7 @@ export function phoneAppPlugin(root: string, node = false): Plugin {
             : `import { createElement } from "react";
         import Reconciler from "react-reconciler";
         import { mountNativeApp } from ${JSON.stringify(renderer)};
-        globalThis.__weltMountedApp = mountNativeApp(createElement(PhoneApp, {tree, modules, webOnly, address:"/"}), undefined, Reconciler);`
+        globalThis.__weltMountedApp = mountNativeApp(createElement(PhoneApp, {tree, modules, webOnly, phone, loaderIds, dataModule, address:"/"}), undefined, Reconciler);`
         }`;
     },
     transform(code, id) {

@@ -42,6 +42,10 @@ interface PageModule {
 }
 interface AppProps extends AddressOptions {
   tree: RouteTree;
+  phone?: AddressOptions & { server?: string };
+  loaderIds?: string[];
+  dataModule?: () => Promise<typeof import("./phone-data.js")>;
+  remote?: ReturnType<typeof remoteData>;
   modules: Record<string, () => Promise<PageModule>>;
   address: string;
   loadData?: (route: RouteNode, params: RouteEntry["params"], search: RouteEntry["search"]) => unknown;
@@ -56,15 +60,63 @@ type Report = (source: string, title?: string, priority?: number) => void;
 const Heading = createContext<Report>(() => {});
 const FirstHeading = createContext<string | undefined>(undefined);
 const Busy = createContext<RouteEntry | undefined>(undefined);
+type Values = Record<string, unknown>;
+function remoteData(app: AppProps, publish: (map: Values) => void) {
+  const saved = new Map<string, Values>();
+  const records = new Map<string, { controller?: AbortController; promise: Promise<Values> }>();
+  const client = async () =>
+    (await app.dataModule!()).createPhoneData({ server: app.phone!.server!, onExternal: app.onExternal });
+  function drop(key: string) {
+    records.get(key)?.controller?.abort();
+    records.delete(key);
+  }
+  function load(route: RouteNode, entry: RouteEntry) {
+    const id = (entry as RouteEntry & { routeId?: string }).routeId;
+    const page = id && app.tree.byId[id];
+    if (!page || !app.loaderIds?.some((k) => k === page.id || page.layouts.includes(k))) return;
+    if (route.kind === "layout" && !app.loaderIds.includes(route.id)) return;
+    const key = entry.key;
+    let record = records.get(key);
+    if (!record) {
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : undefined;
+      const promise = client().then((c) => c.load(addressOf(entry), controller?.signal));
+      record = { controller, promise };
+      records.set(key, record);
+      promise.then(
+        (values) => {
+          if (records.get(key) === record) {
+            saved.set(key, values);
+            publish(values);
+          }
+        },
+        () => {
+          if (records.get(key) === record) drop(key);
+        },
+      );
+    }
+    return record.promise.then((map) => map[route.id]);
+  }
+  function activate(key: string, keys: string[]) {
+    for (const stored of saved.keys()) if (!keys.includes(stored)) saved.delete(stored);
+    const previous = saved.get(key);
+    if (previous) publish(previous);
+  }
+  return { load, drop, client, activate };
+}
 function request(app: AppProps, route: RouteNode, entry: RouteEntry) {
   return Promise.all([
     app.modules[route.id]!(),
     Promise.resolve().then(() =>
-      route.kind === "not-found" ? undefined : app.loadData?.(route, entry.params, entry.search),
+      route.kind === "not-found"
+        ? undefined
+        : app.loadData
+          ? app.loadData(route, entry.params, entry.search)
+          : app.remote?.load(route, entry),
     ),
   ]);
 }
 const Requests = createContext<{
+  values: Values;
   active: string;
   pending: (f: (old?: RouteEntry) => RouteEntry | undefined) => void;
   chain: Map<string, string[]>;
@@ -164,17 +216,20 @@ export function phoneElement(type: React.ElementType, props: { children?: ReactN
     const index = children.findIndex((child) => isValidElement(child) && child.type === Slot);
     if (index >= 0) {
       const slot = children[index] as ReactElement<Frame>;
+      const siblings = children.map((child, i) =>
+        isValidElement(child) && child.key === null ? cloneElement(child, { key: i }) : child,
+      );
       return cloneElement(slot, {
         before: (
           <>
-            {Children.toArray(children.slice(0, index))}
+            {siblings.slice(0, index)}
             {slot.props.before}
           </>
         ),
         after: (
           <>
             {slot.props.after}
-            {Children.toArray(children.slice(index + 1))}
+            {siblings.slice(index + 1)}
           </>
         ),
       });
@@ -217,7 +272,7 @@ function RouteView({
   const [loading, setLoading] = useState<PageModule>();
   const [fallback, setFallback] = useState<PageModule>();
   const router = useRouter();
-  const { active, pending, chain, loads } = useContext(Requests);
+  const { active, pending, chain, loads, values } = useContext(Requests);
   const key = entry.key;
   useEffect(() => {
     let live = true;
@@ -261,6 +316,9 @@ function RouteView({
         done({ page, data });
       } catch (reason) {
         if (!live) return;
+        const current = router.getState();
+        const top = current.sheets.at(-1) ?? (current.tabs[current.activeTab]?.stack ?? current.stack).at(-1);
+        if (report && top?.key !== key) return;
         const error = reason as Error & { to: string; [k: symbol]: boolean };
         if (error?.[Symbol.for("welt.notFound")]) {
           const missing = app.modules[route.notFoundBoundary ?? "+not-found"];
@@ -296,6 +354,7 @@ function RouteView({
   );
   function fail(error: Error) {
     const retry = () => {
+      app.remote?.drop(key);
       setLoading(undefined);
       setResult({});
       setAttempt(attempt + 1);
@@ -317,7 +376,9 @@ function RouteView({
   if (result.error) return fail(result.error);
   return (
     <Boundary key={attempt} fail={fail}>
-      <Data.Provider value={result.data}>{Page ? <Page address={addressOf(entry)} /> : null}</Data.Provider>
+      <Data.Provider value={route.kind === "layout" ? (values[route.id] ?? result.data) : result.data}>
+        {Page ? <Page address={addressOf(entry)} /> : null}
+      </Data.Provider>
     </Boundary>
   );
 }
@@ -558,13 +619,25 @@ function Navigation({
   );
 }
 
-export function PhoneApp(app: AppProps) {
+export function PhoneApp(props: AppProps) {
+  const [values, publish] = useState<Values>({});
+  const [remote] = useState(() =>
+    props.phone?.server && !props.loadData ? remoteData(props, publish) : undefined,
+  );
+  const app = { ...props.phone, ...props, remote };
   const initial = useMemo(() => createPhoneRouter(app.tree, app.address, app), [app.tree, app.address]);
   const router = initial;
   const state = useSyncExternalStore(router.subscribe, router.getState);
   const root = app.tree.layouts._layout;
   const entry = useMemo(() => initial.getState().stack[0]!, [initial]);
   const active = state.sheets.at(-1) ?? (state.tabs[state.activeTab]?.stack ?? state.stack).at(-1)!;
+  useLayoutEffect(() => {
+    remote?.activate(
+      active.key,
+      [...state.stack, ...state.tabs.flatMap((tab) => tab.stack), ...state.sheets].map((e) => e.key),
+    );
+    return () => remote?.drop(active.key);
+  }, [active.key, remote]);
   const navigation = (frame: Frame) => <Navigation initial={initial} app={app} frame={frame} layout={root?.id} />;
   const [location, pending] = useState<RouteEntry>();
   const [cache] = useState(() => ({
@@ -572,7 +645,7 @@ export function PhoneApp(app: AppProps) {
     loads: new Map<string, ReturnType<typeof request>>(),
   }));
   return (
-    <Requests.Provider value={{ ...cache, app, active: active.key, pending }}>
+    <Requests.Provider value={{ ...cache, app, values, active: active.key, pending }}>
       <Busy.Provider value={location}>
         {!root ? (
           navigation({})

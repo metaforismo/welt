@@ -45,6 +45,20 @@ export const WireElementKind = {
   TabItem: 19,
   RawText: 20,
   SwiftView: 21,
+  Canvas: 22,
+  WebView: 23,
+  Map: 24,
+  Video: 25,
+  SegmentedControl: 26,
+  Stepper: 27,
+  Menu: 28,
+  ContextMenu: 29,
+  Toolbar: 30,
+  SearchField: 31,
+  ProgressView: 32,
+  ColorPicker: 33,
+  ShareLink: 34,
+  Gauge: 35,
 } as const;
 
 export type WireElementKindValue = (typeof WireElementKind)[keyof typeof WireElementKind];
@@ -72,6 +86,10 @@ export const WireEventBit = {
   drag: 1 << 19,
   drop: 1 << 20,
   swiftEvent: 1 << 21,
+  load: 1 << 22,
+  error: 1 << 23,
+  message: 1 << 24,
+  cancel: 1 << 25,
 } as const;
 
 export interface WireHandle {

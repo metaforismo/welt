@@ -297,6 +297,20 @@ const KIND_NAMES: Readonly<Record<number, string>> = {
   [WireElementKind.TabItem]: "TabItem",
   [WireElementKind.RawText]: "RawText",
   [WireElementKind.SwiftView]: "SwiftView",
+  [WireElementKind.Canvas]: "Canvas",
+  [WireElementKind.WebView]: "WebView",
+  [WireElementKind.Map]: "Map",
+  [WireElementKind.Video]: "Video",
+  [WireElementKind.SegmentedControl]: "SegmentedControl",
+  [WireElementKind.Stepper]: "Stepper",
+  [WireElementKind.Menu]: "Menu",
+  [WireElementKind.ContextMenu]: "ContextMenu",
+  [WireElementKind.Toolbar]: "Toolbar",
+  [WireElementKind.SearchField]: "SearchField",
+  [WireElementKind.ProgressView]: "ProgressView",
+  [WireElementKind.ColorPicker]: "ColorPicker",
+  [WireElementKind.ShareLink]: "ShareLink",
+  [WireElementKind.Gauge]: "Gauge",
 };
 
 function resolveColor(record: WireStyleRecord | undefined, dark: boolean): SimulatorColor | null {
@@ -743,7 +757,16 @@ export async function createSimulatorSession(
           n.kind === WireElementKind.TextField ||
           n.kind === WireElementKind.TextArea ||
           n.kind === WireElementKind.Picker ||
-          n.kind === WireElementKind.DatePicker;
+          n.kind === WireElementKind.DatePicker ||
+          n.kind === WireElementKind.SegmentedControl ||
+          n.kind === WireElementKind.Stepper ||
+          n.kind === WireElementKind.Menu ||
+          n.kind === WireElementKind.Toolbar ||
+          n.kind === WireElementKind.SearchField ||
+          n.kind === WireElementKind.ProgressView ||
+          n.kind === WireElementKind.ColorPicker ||
+          n.kind === WireElementKind.ShareLink ||
+          n.kind === WireElementKind.Gauge;
         if (hasMeasure) measureTargets.set(slot, n);
 
         const lid = layout.addNode(slot, st, hasMeasure, isRTL ? 1 : 0, true);
@@ -836,6 +859,22 @@ export async function createSimulatorSession(
             return { width: wMode === 1 ? maxW : wMode === 2 ? Math.min(200, maxW) : 200, height: hMode === 1 ? maxH : 34 };
           case WireElementKind.DatePicker:
             return { width: wMode === 1 ? maxW : wMode === 2 ? Math.min(140, maxW) : 140, height: hMode === 1 ? maxH : 36 };
+          case WireElementKind.SegmentedControl:
+            return { width: wMode === 1 ? maxW : wMode === 2 ? Math.min(220, maxW) : 220, height: hMode === 1 ? maxH : 34 };
+          case WireElementKind.Stepper:
+            return { width: wMode === 1 ? maxW : 94, height: hMode === 1 ? maxH : 32 };
+          case WireElementKind.Menu:
+          case WireElementKind.ShareLink:
+            return { width: wMode === 1 ? maxW : 120, height: hMode === 1 ? maxH : 40 };
+          case WireElementKind.Toolbar:
+          case WireElementKind.SearchField:
+            return { width: wMode === 1 ? maxW : availW, height: hMode === 1 ? maxH : 44 };
+          case WireElementKind.ProgressView:
+            return { width: wMode === 1 ? maxW : wMode === 2 ? Math.min(200, maxW) : 200, height: hMode === 1 ? maxH : 12 };
+          case WireElementKind.ColorPicker:
+            return { width: wMode === 1 ? maxW : 36, height: hMode === 1 ? maxH : 36 };
+          case WireElementKind.Gauge:
+            return { width: wMode === 1 ? maxW : wMode === 2 ? Math.min(200, maxW) : 200, height: hMode === 1 ? maxH : 44 };
           default:
             return { width: 0, height: 0 };
         }
@@ -1170,6 +1209,34 @@ export async function createSimulatorSession(
           interactive = true;
           break;
         }
+        case WireElementKind.Canvas:
+          kind = { kind: "canvas", commands: Array.isArray(n.props["commands"]) ? n.props["commands"] : [] };
+          break;
+        case WireElementKind.SearchField:
+          kind = {
+            kind: "textField",
+            placeholder: String(n.props["placeholder"] ?? "Search"),
+            text: String(n.props["value"] ?? ""),
+            secure: false,
+            multiline: false,
+            binding_id: `${id}:value`,
+            focused: focusedSlot === n.slot,
+          };
+          interactive = true;
+          break;
+        case WireElementKind.SegmentedControl: {
+          const segs = Array.isArray(n.props["segments"]) ? (n.props["segments"] as string[]) : [];
+          kind = {
+            kind: "picker",
+            label: "",
+            selection: String(n.props["selectedIndex"] ?? 0),
+            options: segs.map((label, idx) => ({ tag: String(idx), label })),
+            style: "segmented",
+            binding_id: `${id}:value`,
+          };
+          interactive = true;
+          break;
+        }
         case WireElementKind.SwiftView: {
           const swiftEval = evaluateSwiftNode(n);
           if (swiftEval) {
@@ -1374,21 +1441,30 @@ export async function createSimulatorSession(
             (n.kind === WireElementKind.Text ? collectPlainText(n) : ""),
         );
         const value =
-          n.kind === WireElementKind.TextField || n.kind === WireElementKind.TextArea
+          n.kind === WireElementKind.TextField || n.kind === WireElementKind.TextArea || n.kind === WireElementKind.SearchField
             ? String(n.props["value"] ?? "")
             : n.kind === WireElementKind.Switch
               ? (n.props["value"] ? "on" : "off")
-              : n.kind === WireElementKind.Slider
+              : n.kind === WireElementKind.Slider || n.kind === WireElementKind.Stepper || n.kind === WireElementKind.ProgressView || n.kind === WireElementKind.Gauge
                 ? String(n.props["value"] ?? 0)
-                : null;
+                : n.kind === WireElementKind.ColorPicker
+                  ? String(n.props["value"] ?? "")
+                  : null;
         const interactive =
-          (n.eventMaskLo & ((1 << 0) | (1 << 2) | (1 << 13))) !== 0 ||
+          (n.eventMaskLo & ((1 << 0) | (1 << 2) | (1 << 10) | (1 << 13))) !== 0 ||
           n.kind === WireElementKind.Button ||
           n.kind === WireElementKind.Switch ||
           n.kind === WireElementKind.Slider ||
           n.kind === WireElementKind.TextField ||
           n.kind === WireElementKind.TextArea ||
-          n.kind === WireElementKind.Picker;
+          n.kind === WireElementKind.Picker ||
+          n.kind === WireElementKind.SegmentedControl ||
+          n.kind === WireElementKind.Stepper ||
+          n.kind === WireElementKind.Menu ||
+          n.kind === WireElementKind.Toolbar ||
+          n.kind === WireElementKind.SearchField ||
+          n.kind === WireElementKind.ColorPicker ||
+          n.kind === WireElementKind.ShareLink;
         elements.push({
           slot: n.slot,
           kind,
@@ -1488,7 +1564,7 @@ export async function createSimulatorSession(
 
       const n = findTarget(target);
       if (!n) return { ok: false, targetSlot: null, reason: `No element matching ${JSON.stringify(target)}` };
-      if (n.kind === WireElementKind.TextField || n.kind === WireElementKind.TextArea) {
+      if (n.kind === WireElementKind.TextField || n.kind === WireElementKind.TextArea || n.kind === WireElementKind.SearchField) {
         focusedSlot = n.slot;
         mounted.dispatchEvent(n.slot, n.gen, "focus", "{}");
       } else if (n.kind === WireElementKind.Switch) {
@@ -1499,6 +1575,25 @@ export async function createSimulatorSession(
         const cur = Number(n.props["selectedIndex"] ?? 0);
         const next = opts.length > 0 ? (cur + 1) % opts.length : 0;
         mounted.dispatchEvent(n.slot, n.gen, "change", JSON.stringify({ index: next, value: opts[next] ?? "" }));
+      } else if (n.kind === WireElementKind.SegmentedControl) {
+        const segs = Array.isArray(n.props["segments"]) ? (n.props["segments"] as string[]) : [];
+        const cur = Number(n.props["selectedIndex"] ?? 0);
+        const next = segs.length > 0 ? (cur + 1) % segs.length : 0;
+        mounted.dispatchEvent(n.slot, n.gen, "change", JSON.stringify({ index: next, value: segs[next] ?? "" }));
+      } else if (n.kind === WireElementKind.Stepper) {
+        const cur = Number(n.props["value"] ?? 0);
+        const step = Number(n.props["step"] ?? 1);
+        const max = Number(n.props["max"] ?? 100);
+        const next = Math.min(max, cur + step);
+        mounted.dispatchEvent(n.slot, n.gen, "change", JSON.stringify({ value: next }));
+      } else if (n.kind === WireElementKind.Menu || n.kind === WireElementKind.ContextMenu || n.kind === WireElementKind.Toolbar) {
+        const items = Array.isArray(n.props["items"]) ? (n.props["items"] as Array<{ id?: string; title?: string; kind?: string }>) : [];
+        const first = items.find((it) => it.kind !== "flexibleSpace" && it.kind !== "fixedSpace");
+        if (first) {
+          mounted.dispatchEvent(n.slot, n.gen, "action", JSON.stringify({ id: first.id ?? "0", title: first.title ?? "", index: 0 }));
+        }
+      } else if (n.kind === WireElementKind.ShareLink) {
+        mounted.dispatchEvent(n.slot, n.gen, "action", JSON.stringify({ completed: true, activityType: "simulator" }));
       } else {
         mounted.dispatchEvent(n.slot, n.gen, "press", "{}");
       }
@@ -1508,7 +1603,12 @@ export async function createSimulatorSession(
 
     type(text, target): SimulatorActionResult {
       const n = target ? findTarget(target) : focusedSlot !== null ? nodes.get(focusedSlot) ?? null : null;
-      if (!n || (n.kind !== WireElementKind.TextField && n.kind !== WireElementKind.TextArea)) {
+      if (
+        !n ||
+        (n.kind !== WireElementKind.TextField &&
+          n.kind !== WireElementKind.TextArea &&
+          n.kind !== WireElementKind.SearchField)
+      ) {
         return { ok: false, targetSlot: null, reason: `No editable field matching ${target ?? "(focused)"}` };
       }
       focusedSlot = n.slot;
@@ -1860,6 +1960,27 @@ export function createSoftwarePngPainter(): Required<Pick<SimulatorPainter, "pai
           fillRect(node.frame.x, node.frame.y, node.frame.width, node.frame.height, isOn
             ? { r: 0.2, g: 0.78, b: 0.35, a: 1 }
             : { r: 0.55, g: 0.55, b: 0.58, a: 1 });
+        } else if (k === "canvas") {
+          const cmds = Array.isArray(node.kind["commands"])
+            ? (node.kind["commands"] as Array<{ op?: string; args?: number[]; color?: string }>)
+            : [];
+          let curFill: SimulatorColor = { r: 0, g: 0.478, b: 1, a: 1 };
+          for (const cmd of cmds) {
+            if (cmd.op === "setFillStyle" && typeof cmd.color === "string" && cmd.color.startsWith("#") && cmd.color.length >= 7) {
+              const r = parseInt(cmd.color.slice(1, 3), 16) / 255;
+              const g = parseInt(cmd.color.slice(3, 5), 16) / 255;
+              const b = parseInt(cmd.color.slice(5, 7), 16) / 255;
+              if (Number.isFinite(r + g + b)) curFill = { r, g, b, a: 1 };
+            } else if (cmd.op === "fillRect" && Array.isArray(cmd.args) && cmd.args.length >= 4) {
+              fillRect(
+                node.frame.x + cmd.args[0]!,
+                node.frame.y + cmd.args[1]!,
+                cmd.args[2]!,
+                cmd.args[3]!,
+                curFill,
+              );
+            }
+          }
         } else if (k === "text") {
           const fg = (node.style["foreground"] as SimulatorColor | undefined) ?? {
             r: dark ? 1 : 0,

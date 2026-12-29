@@ -59,12 +59,26 @@ export const ElementKind = {
   TabItem: 19,
   RawText: 20,
   SwiftView: 21,
+  Canvas: 22,
+  WebView: 23,
+  Map: 24,
+  Video: 25,
+  SegmentedControl: 26,
+  Stepper: 27,
+  Menu: 28,
+  ContextMenu: 29,
+  Toolbar: 30,
+  SearchField: 31,
+  ProgressView: 32,
+  ColorPicker: 33,
+  ShareLink: 34,
+  Gauge: 35,
 } as const;
 
 export type ElementKindValue = (typeof ElementKind)[keyof typeof ElementKind];
 
 export const ELEMENT_KIND_MIN = 1;
-export const ELEMENT_KIND_MAX = 21;
+export const ELEMENT_KIND_MAX = 35;
 
 export const EventBit = {
   press: 1 << 0,
@@ -89,9 +103,13 @@ export const EventBit = {
   drag: 1 << 19,
   drop: 1 << 20,
   swiftEvent: 1 << 21,
+  load: 1 << 22,
+  error: 1 << 23,
+  message: 1 << 24,
+  cancel: 1 << 25,
 } as const;
 
-export const VALID_EVENT_MASK_LO = 0x003f_ffff;
+export const VALID_EVENT_MASK_LO = 0x03ff_ffff;
 
 export const StyleValueTag = {
   Auto: 0,

@@ -87,6 +87,20 @@ const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
   "welt-tabbar": WireElementKind.TabBar,
   "welt-tabitem": WireElementKind.TabItem,
   "welt-swiftview": WireElementKind.SwiftView,
+  "welt-canvas": WireElementKind.Canvas,
+  "welt-webview": WireElementKind.WebView,
+  "welt-map": WireElementKind.Map,
+  "welt-video": WireElementKind.Video,
+  "welt-segmentedcontrol": WireElementKind.SegmentedControl,
+  "welt-stepper": WireElementKind.Stepper,
+  "welt-menu": WireElementKind.Menu,
+  "welt-contextmenu": WireElementKind.ContextMenu,
+  "welt-toolbar": WireElementKind.Toolbar,
+  "welt-searchfield": WireElementKind.SearchField,
+  "welt-progressview": WireElementKind.ProgressView,
+  "welt-colorpicker": WireElementKind.ColorPicker,
+  "welt-sharelink": WireElementKind.ShareLink,
+  "welt-gauge": WireElementKind.Gauge,
 };
 
 export interface NativeCommitError {
@@ -198,6 +212,12 @@ const EVENT_PROP_MAP: ReadonlyArray<readonly [string, string, number]> = [
   ["onDrag", "drag", WireEventBit.drag],
   ["onDrop", "drop", WireEventBit.drop],
   ["onSwiftEvent", "swiftEvent", WireEventBit.swiftEvent],
+  ["onLoad", "load", WireEventBit.load],
+  ["onError", "error", WireEventBit.error],
+  ["onMessage", "message", WireEventBit.message],
+  ["onCancel", "cancel", WireEventBit.cancel],
+  ["onRegionChange", "change", WireEventBit.change],
+  ["onAnnotationPress", "action", WireEventBit.action],
 ];
 
 export interface NativeNodeInstance {

@@ -339,7 +339,7 @@ public final class WeltViewTree {
         // Rebuild view hierarchy for plain containers & scrolls
         for (_, node) in state.nodes {
             switch node.kind {
-            case .view, .pressable, .scroll, .swiftView:
+            case .view, .pressable, .scroll, .swiftView, .contextMenu:
                 guard let parentView = containerTargetView(for: node) else { continue }
                 syncSubviews(of: parentView, childSlots: node.children)
             case .navScreen:
@@ -460,6 +460,34 @@ public final class WeltViewTree {
             v = WeltDatePicker()
         case .swiftView:
             v = WeltSwiftHostView()
+        case .canvas:
+            v = WeltCanvasView()
+        case .webView:
+            v = WeltWebView()
+        case .map:
+            v = WeltMapView()
+        case .video:
+            v = WeltVideoView()
+        case .segmentedControl:
+            v = WeltSegmentedControl()
+        case .stepper:
+            v = WeltStepper()
+        case .menu:
+            v = WeltMenuView()
+        case .contextMenu:
+            v = WeltContextMenuView()
+        case .toolbar:
+            v = WeltToolbarView()
+        case .searchField:
+            v = WeltSearchField()
+        case .progressView:
+            v = WeltProgressView()
+        case .colorPicker:
+            v = WeltColorPicker()
+        case .shareLink:
+            v = WeltShareLinkButton()
+        case .gauge:
+            v = WeltGaugeView()
         default:
             v = WeltContainerView()
         }
@@ -791,6 +819,7 @@ public final class WeltViewTree {
         }
 
         // Configure declarative native motion, links, and gestures
+        WeltLiquidGlass.applyGlassBackdropIfRequested(to: view, style: stringProp(node, "glassEffect"))
         configureMotionAndGestures(node: node, view: view)
 
         // RTL semantic direction
@@ -925,6 +954,142 @@ public final class WeltViewTree {
                 let typeName = stringProp(node, "typeName") ?? stringProp(node, "moduleName") ?? "SwiftView"
                 let swiftProps = jsonDictProp(node, "swiftProps") ?? [:]
                 sw.configure(typeName: typeName, props: swiftProps, parentController: hostViewController)
+            }
+        case .canvas:
+            if let cv = view as? WeltCanvasView {
+                if case .json(let raw) = node.props["commands"] {
+                    cv.setCommands(json: raw)
+                } else {
+                    cv.setCommands(json: nil)
+                }
+            }
+        case .webView:
+            if let wv = view as? WeltWebView {
+                let srcDict = jsonDictProp(node, "source")
+                let uri = srcDict?["uri"] as? String ?? stringProp(node, "source") ?? stringProp(node, "uri")
+                let html = srcDict?["html"] as? String ?? stringProp(node, "html")
+                let baseUrl = srcDict?["baseUrl"] as? String
+                wv.configure(
+                    uri: uri,
+                    html: html,
+                    baseUrl: baseUrl,
+                    injectedJS: stringProp(node, "injectedJavaScript"),
+                    allowsGestures: boolProp(node, "allowsBackForwardNavigationGestures") ?? true
+                )
+            }
+        case .map:
+            if let mv = view as? WeltMapView {
+                mv.configure(
+                    region: jsonDictProp(node, "region"),
+                    annotations: jsonListOrDictProp(node, "annotations"),
+                    mapType: stringProp(node, "mapType"),
+                    showsUserLocation: boolProp(node, "showsUserLocation") ?? false,
+                    zoomEnabled: boolProp(node, "zoomEnabled") ?? true,
+                    scrollEnabled: boolProp(node, "scrollEnabled") ?? true
+                )
+            }
+        case .video:
+            if let vv = view as? WeltVideoView {
+                vv.configure(
+                    source: stringProp(node, "source") ?? "",
+                    paused: boolProp(node, "paused") ?? false,
+                    muted: boolProp(node, "muted") ?? false,
+                    loop: boolProp(node, "loop") ?? false,
+                    rate: Float(doubleProp(node, "rate") ?? 1.0),
+                    resizeMode: stringProp(node, "resizeMode")
+                )
+            }
+        case .segmentedControl:
+            if let sc = view as? WeltSegmentedControl {
+                sc.configure(
+                    segments: stringArrayProp(node, "segments") ?? [],
+                    selectedIndex: intProp(node, "selectedIndex") ?? 0,
+                    disabled: boolProp(node, "disabled") ?? false,
+                    momentary: boolProp(node, "momentary") ?? false
+                )
+            }
+        case .stepper:
+            if let st = view as? WeltStepper {
+                st.minimumValue = doubleProp(node, "min") ?? 0
+                st.maximumValue = doubleProp(node, "max") ?? 100
+                st.stepValue = max(0.001, doubleProp(node, "step") ?? 1)
+                st.wraps = boolProp(node, "wraps") ?? false
+                st.autorepeat = boolProp(node, "autorepeat") ?? true
+                st.isEnabled = !(boolProp(node, "disabled") ?? false)
+                if let v = doubleProp(node, "value") { st.value = v }
+            }
+        case .menu:
+            if let mv = view as? WeltMenuView {
+                mv.configure(
+                    title: stringProp(node, "title") ?? "Menu",
+                    icon: stringProp(node, "icon"),
+                    variant: stringProp(node, "variant") ?? "glass",
+                    items: jsonListOrDictProp(node, "items"),
+                    disabled: boolProp(node, "disabled") ?? false
+                )
+            }
+        case .contextMenu:
+            if let cm = view as? WeltContextMenuView {
+                cm.configure(title: stringProp(node, "title") ?? "", items: jsonListOrDictProp(node, "items"))
+            }
+        case .toolbar:
+            if let tb = view as? WeltToolbarView {
+                tb.configure(items: jsonListOrDictProp(node, "items"))
+            }
+        case .searchField:
+            if let sf = view as? WeltSearchField {
+                sf.configure(
+                    value: stringProp(node, "value"),
+                    placeholder: stringProp(node, "placeholder"),
+                    showsCancelButton: boolProp(node, "showsCancelButton") ?? false,
+                    disabled: boolProp(node, "disabled") ?? false
+                )
+            }
+        case .progressView:
+            if let pv = view as? WeltProgressView {
+                pv.configure(
+                    value: doubleProp(node, "value"),
+                    total: doubleProp(node, "total") ?? 1.0,
+                    indeterminate: boolProp(node, "indeterminate") ?? false,
+                    tint: WeltColorResolver.resolve(styles[64]),
+                    trackTint: WeltColorResolver.resolve(styles[42])
+                )
+            }
+        case .colorPicker:
+            if let cp = view as? WeltColorPicker {
+                cp.configure(
+                    value: stringProp(node, "value"),
+                    title: stringProp(node, "title"),
+                    supportsAlpha: boolProp(node, "supportsAlpha") ?? true,
+                    disabled: boolProp(node, "disabled") ?? false
+                )
+            }
+        case .shareLink:
+            if let sl = view as? WeltShareLinkButton {
+                sl.presenterController = hostViewController
+                sl.configure(
+                    title: stringProp(node, "title") ?? "Share",
+                    icon: stringProp(node, "icon"),
+                    variant: stringProp(node, "variant") ?? "glass",
+                    url: stringProp(node, "url"),
+                    text: stringProp(node, "text"),
+                    subject: stringProp(node, "subject")
+                )
+            }
+        case .gauge:
+            if let gv = view as? WeltGaugeView {
+                gv.configure(
+                    value: doubleProp(node, "value") ?? 0,
+                    minVal: doubleProp(node, "min") ?? 0,
+                    maxVal: doubleProp(node, "max") ?? 100,
+                    label: stringProp(node, "label") ?? "",
+                    currentValueLabel: stringProp(node, "currentValueLabel") ?? "",
+                    minLabel: stringProp(node, "minimumValueLabel") ?? "",
+                    maxLabel: stringProp(node, "maximumValueLabel") ?? "",
+                    styleName: stringProp(node, "gaugeStyle") ?? "linearCapacity",
+                    tint: WeltColorResolver.resolve(styles[64]),
+                    parentController: hostViewController
+                )
             }
         default:
             break
@@ -1063,6 +1228,30 @@ public final class WeltViewTree {
             case .datePicker:
                 hasMeasure = true
                 controlSizes[tag] = WeltSize(width: 140, height: 36)
+            case .segmentedControl:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 220, height: 34)
+            case .stepper:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 94, height: 32)
+            case .menu, .shareLink:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 120, height: 40)
+            case .toolbar:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: Float(size.width), height: 44)
+            case .searchField:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: Float(size.width), height: 44)
+            case .progressView:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 200, height: 12)
+            case .colorPicker:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 36, height: 36)
+            case .gauge:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 200, height: 44)
             default:
                 break
             }
@@ -1439,6 +1628,20 @@ public final class WeltViewTree {
         case .tabItem: return "TabItem"
         case .rawText: return "RawText"
         case .swiftView: return "SwiftView"
+        case .canvas: return "Canvas"
+        case .webView: return "WebView"
+        case .map: return "Map"
+        case .video: return "Video"
+        case .segmentedControl: return "SegmentedControl"
+        case .stepper: return "Stepper"
+        case .menu: return "Menu"
+        case .contextMenu: return "ContextMenu"
+        case .toolbar: return "Toolbar"
+        case .searchField: return "SearchField"
+        case .progressView: return "ProgressView"
+        case .colorPicker: return "ColorPicker"
+        case .shareLink: return "ShareLink"
+        case .gauge: return "Gauge"
         }
     }
 }

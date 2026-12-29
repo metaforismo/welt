@@ -700,13 +700,7 @@ public final class WeltButton: UIButton, WeltNodeView {
     required init?(coder: NSCoder) { nil }
 
     public func configure(title: String, variant: String, role: String?, symbol: String?, disabled: Bool, tint: UIColor?) {
-        var config: UIButton.Configuration
-        switch variant {
-        case "filled", "primary": config = .filled()
-        case "tinted", "secondary": config = .tinted()
-        case "gray": config = .gray()
-        default: config = .plain()
-        }
+        var config = WeltLiquidGlass.makeButtonConfiguration(variant: variant)
         config.title = title
         if let symbol, !symbol.isEmpty {
             config.image = UIImage(systemName: symbol)

@@ -24,7 +24,7 @@ public enum WeltProtocolConstants {
     public static let validRemoveFlags: UInt32 = removeFlagDestroy
     public static let textFlagSelectable: UInt32 = 1 << 0
     public static let validTextFlags: UInt32 = textFlagSelectable
-    public static let validEventMaskLo: UInt32 = 0x003F_FFFF
+    public static let validEventMaskLo: UInt32 = 0x03FF_FFFF
     public static let stylePropIdMax: UInt16 = 69
 }
 
@@ -50,6 +50,20 @@ public enum WeltElementKind: UInt32, Sendable {
     case tabItem = 19
     case rawText = 20
     case swiftView = 21
+    case canvas = 22
+    case webView = 23
+    case map = 24
+    case video = 25
+    case segmentedControl = 26
+    case stepper = 27
+    case menu = 28
+    case contextMenu = 29
+    case toolbar = 30
+    case searchField = 31
+    case progressView = 32
+    case colorPicker = 33
+    case shareLink = 34
+    case gauge = 35
 }
 
 public enum WeltStyleValueTag: UInt8, Sendable {

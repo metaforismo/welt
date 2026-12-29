@@ -17,7 +17,8 @@ import {
   type WireHandle,
 } from "./wire.js";
 
-import { phoneStyle, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
+import { StyleDependency } from "./css.js";
+import { PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
 export { HTML_ELEMENT_TABLE, type HtmlNativeMapping } from "./html.js";
 
 const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
@@ -96,6 +97,8 @@ const DEFAULT_ENV: NativeEnvironment = {
 };
 
 let currentEnv: NativeEnvironment = DEFAULT_ENV;
+let styleEpoch = 0;
+const styleRefresh = new WeakMap<NativeContainer, (flags: number) => void>();
 const envListeners = new Set<(env: NativeEnvironment) => void>();
 
 export function getNativeEnvironment(): NativeEnvironment {
@@ -103,12 +106,19 @@ export function getNativeEnvironment(): NativeEnvironment {
 }
 
 export function setNativeEnvironment(next: Partial<NativeEnvironment>): void {
+  const previous = currentEnv;
   currentEnv = {
     ...currentEnv,
     ...next,
     safeArea: next.safeArea ? { ...currentEnv.safeArea, ...next.safeArea } : currentEnv.safeArea,
     window: next.window ? { ...currentEnv.window, ...next.window } : currentEnv.window,
   };
+  const flags = (previous.colorScheme !== currentEnv.colorScheme ? StyleDependency.Appearance : 0) |
+    (previous.fontScale !== currentEnv.fontScale ? StyleDependency.TextSize : 0);
+  if (flags) {
+    styleEpoch++;
+    for (const container of activeContainers) styleRefresh.get(container)?.(flags);
+  }
   for (const fn of envListeners) fn(currentEnv);
 }
 
@@ -321,20 +331,6 @@ function extractHandlers(props: Record<string, unknown>): { handlers: Map<string
   return { handlers, mask };
 }
 
-function mergeStyle(defaultStyle: WeltStyleObject | undefined, propStyle: unknown): WeltStyleObject | null {
-  let merged: WeltStyleObject | null = defaultStyle ? { ...defaultStyle } : null;
-  const applyOne = (s: unknown): void => {
-    if (!s) return;
-    if (Array.isArray(s)) {
-      for (const item of s) applyOne(item);
-    } else if (typeof s === "object") {
-      merged = merged ? { ...merged, ...(s as WeltStyleObject) } : { ...(s as WeltStyleObject) };
-    }
-  };
-  applyOne(propStyle);
-  return merged;
-}
-
 function wireIndex(siblings: NativeNodeInstance[], index: number): number {
   let count = 0;
   for (let i = 0; i < index; i++) {
@@ -398,6 +394,25 @@ export function createHostConfig(): NativeReconcilerHostConfig<
 > {
   let updatePriority = 0;
   const reported = new Set<string>();
+  const styles = new PhoneStyles(reported);
+  const changed = new Map<NativeNodeInstance, HostFiber | undefined>();
+  function refresh(container: NativeContainer, flags: number) {
+    styles.refresh(container.rootChildren, currentEnv, styleEpoch, flags, changed, (node, style) => {
+      ensureBuilder(container).setStyle(node.handle, compileStyleObject(style));
+    });
+    changed.clear();
+  }
+  function flush(container: NativeContainer) {
+    const b = container.builder;
+    container.builder = null;
+    if (!b || b.rowCount === 0) return;
+    const bytes = b.finish();
+    const err = container.bridge.commit(bytes);
+    container.lastError = err;
+    if (err) {
+      console.error(`Welt commit refused (${err.code} @ row ${err.rowIndex}): ${err.reason}`);
+    }
+  }
   const paragraphs = new Set<NativeNodeInstance>();
   function dirty(node: NativeNodeInstance | null) {
     if (node?.kind === WireElementKind.Text && !node.tag.startsWith("welt-")) paragraphs.add(node);
@@ -412,7 +427,12 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     scheduleTimeout: setTimeout,
     cancelTimeout: clearTimeout,
 
-    getRootHostContext() {
+    getRootHostContext(container) {
+      if (!styleRefresh.has(container)) styleRefresh.set(container, flags => {
+        const pending = container.builder !== null;
+        refresh(container, flags);
+        if (!pending) flush(container);
+      });
       return { inText: false };
     },
     getChildHostContext(parentCtx, type) {
@@ -428,30 +448,23 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       return null;
     },
     resetAfterCommit(container) {
+      if (changed.size) refresh(container, 0);
       const b = container.builder;
       if (b) for (const node of paragraphs) {
         if (container.liveBySlot.get(node.handle.slot) === node) foldSpaces(node, b);
       }
       paragraphs.clear();
-      container.builder = null;
-      if (!b || b.rowCount === 0) return;
-      const bytes = b.finish();
-      const err = container.bridge.commit(bytes);
-      container.lastError = err;
-      if (err) {
-        console.error(`Welt commit refused (${err.code} @ row ${err.rowIndex}): ${err.reason}`);
-      }
+      flush(container);
     },
 
     createInstance(type, props, container, context, fiber?: HostFiber) {
       const unsupported = !Object.hasOwn(NATIVE_TAG_KINDS, type) && !htmlMapping(type, props);
       if (unsupported) reportUnsupported(type, fiber, currentEnv.isDev, reported);
-      const { kind, defaultRole, defaultStyle } = resolveTag(type, props);
+      const { kind, defaultRole } = resolveTag(type, props);
       const handle = container.pool.alloc();
       const wireProps = extractWireProps(type, props, defaultRole);
       const { handlers, mask: bits } = extractHandlers(props);
       const mask = type === "a" && props.href && !context.inText ? bits | WireEventBit.press : bits;
-      const mergedStyle = mergeStyle(defaultStyle, props["style"]);
       const selectable = Boolean(props["selectable"]);
       const inlineText =
         typeof props["children"] === "string" || typeof props["children"] === "number"
@@ -460,21 +473,6 @@ export function createHostConfig(): NativeReconcilerHostConfig<
 
       const b = ensureBuilder(container);
       b.create(handle, kind, wireProps);
-      if (mergedStyle) {
-        const recs = compileStyleObject(phoneStyle(mergedStyle, currentEnv, reported, fiber));
-        if (recs.length > 0) b.setStyle(handle, recs);
-      }
-      if (type === "br") {
-        b.setText(handle, "\n", false);
-      } else if (kind === WireElementKind.Text && selectable) {
-        b.setText(handle, "", true);
-      } else if (kind === WireElementKind.Button && inlineText.length > 0 && wireProps["title"] === undefined) {
-        b.updateProps(handle, { title: inlineText });
-      }
-      if (mask !== 0) {
-        b.registerEvents(handle, mask);
-      }
-
       const inst: NativeNodeInstance = {
         handle,
         kind,
@@ -488,12 +486,25 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         text: kind === WireElementKind.Button ? inlineText : "",
         attached: false,
       };
+      const recs = compileStyleObject(styles.create(inst, props, currentEnv, styleEpoch, fiber));
+      if (recs.length > 0) b.setStyle(handle, recs);
+      if (type === "br") {
+        b.setText(handle, "\n", false);
+      } else if (kind === WireElementKind.Text && selectable) {
+        b.setText(handle, "", true);
+      } else if (kind === WireElementKind.Button && inlineText.length > 0 && wireProps["title"] === undefined) {
+        b.updateProps(handle, { title: inlineText });
+      }
+      if (mask !== 0) {
+        b.registerEvents(handle, mask);
+      }
+
       container.liveBySlot.set(handle.slot, inst);
       if (type === "a") registerLink(inst, fiber);
       return inst;
     },
 
-    createTextInstance(text, container, context) {
+    createTextInstance(text, container, context, fiber?: HostFiber) {
       const kind = context.inText ? WireElementKind.RawText : WireElementKind.Text;
       const handle = container.pool.alloc();
       const b = ensureBuilder(container);
@@ -511,6 +522,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         text,
         attached: false,
       };
+      if (kind === WireElementKind.Text) {
+        const recs = compileStyleObject(styles.create(inst, inst.props, currentEnv, styleEpoch, fiber));
+        if (recs.length > 0) b.setStyle(handle, recs);
+      }
       container.liveBySlot.set(handle.slot, inst);
       return inst;
     },
@@ -632,7 +647,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const container = findContainerFor(instance);
       if (!container) return;
       const b = ensureBuilder(container);
-      const { defaultRole, defaultStyle } = resolveTag(type, nextProps);
+      const { defaultRole } = resolveTag(type, nextProps);
 
       dirty(instance);
       dirty(instance.parent);
@@ -675,12 +690,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         b.updateProps(instance.handle, diff);
       }
 
-      // Diff style
-      const prevStyle = mergeStyle(defaultStyle, prevProps["style"]);
-      const nextStyle = mergeStyle(defaultStyle, nextProps["style"]);
-      if (JSON.stringify(prevStyle) !== JSON.stringify(nextStyle)) {
-        b.setStyle(instance.handle, compileStyleObject(phoneStyle(nextStyle, currentEnv, reported, fiber, instance)));
-      }
+      if (prevProps.style !== nextProps.style) changed.set(instance, fiber);
 
       // Diff selectable text flag
       if (instance.kind === WireElementKind.Text) {
@@ -905,6 +915,7 @@ export function mountNativeApp(
     unmount() {
       renderSync(null);
       activeContainers.delete(container);
+      styleRefresh.delete(container);
     },
     dispatchEvent,
   };

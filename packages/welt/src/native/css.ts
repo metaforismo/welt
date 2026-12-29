@@ -1,6 +1,13 @@
 import { compileStyleObject, parseColorRecord, type WeltStyleObject } from "./wire.js";
 
+export const enum StyleDependency {
+  Appearance = 1,
+  TextSize = 2,
+  Parent = 4,
+}
+
 interface Context {
+  readonly used?: (flag: StyleDependency) => void;
   readonly dark: boolean;
   readonly fontSize: number;
   readonly rootFontSize: number;
@@ -45,6 +52,8 @@ function length(value: Value, c: Context, name: string, depth = 0): number {
   }
   const unit = /(px|rem|em|%)$/.exec(value)?.[0] ?? "";
   const n = number(value.slice(0,value.length-unit.length));
+  if (unit === "rem" || unit === "em") c.used?.(StyleDependency.TextSize);
+  if (unit === "em" || unit === "%") c.used?.(StyleDependency.Parent);
   if (unit === "rem") return n * c.rootFontSize;
   if (unit === "em") return n * c.fontSize;
   if (unit === "%") {
@@ -131,7 +140,10 @@ function colour(value: Value, c: Context, depth = 0): Value | undefined {
   if (typeof value === "number") return value;
   if (depth > 5) return;
   const s = value.toLowerCase();
-  if (s === "currentcolor") return c.color;
+  if (s === "currentcolor") {
+    c.used?.(StyleDependency.Appearance | StyleDependency.Parent);
+    return c.color;
+  }
   if (/^#[\da-f]{4}$/.test(s)) return "#" + [...s.slice(1)].map(ch=>ch+ch).join("");
   if (/^#[\da-f]{3}$|^#[\da-f]{6}$|^#[\da-f]{8}$/.test(s)) return value;
   if (/^[a-z]+$/.test(s) && !Object.hasOwn(Object.prototype,value) && parseColorRecord(43,value)) return value;
@@ -141,6 +153,7 @@ function colour(value: Value, c: Context, depth = 0): Value | undefined {
   const fn = s.slice(0,idx);
   const body = s.slice(idx+1,-1);
   if (fn === "light-dark") {
+    c.used?.(StyleDependency.Appearance);
     const pair = parts(body,",");
     return pair.length === 2 ? colour(pair[c.dark ? 1 : 0]!,c,depth+1) : undefined;
   }

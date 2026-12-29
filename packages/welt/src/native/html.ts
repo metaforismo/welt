@@ -1,7 +1,7 @@
 import { linking } from "../device/linking.js";
 import { RouterProvider, type RouterStore } from "./navigation.js";
 import { WireElementKind, type WeltStyleObject, type WireElementKindValue } from "./wire.js";
-import { cssToNative } from "./css.js";
+import { cssToNative, StyleDependency } from "./css.js";
 import type { NativeEnvironment, NativeNodeInstance } from "./renderer.js";
 
 export interface HtmlNativeMapping {
@@ -159,46 +159,137 @@ function sourceLocation(fiber?: HostFiber): string {
   )?.match(/([^/\\\s()]+\.[cm]?[jt]sx?:\d+):\d+/)?.[1] ?? "unknown:0";
 }
 
-export function phoneStyle(style: WeltStyleObject | null, env: NativeEnvironment, reported: Set<string>,
-  fiber: HostFiber | undefined, instance?: NativeNodeInstance): WeltStyleObject {
-  if (!style) return {};
-  const parents: [string, unknown][] = [];
-  if (instance) {
-    for (let p = instance.parent; p; p = p.parent) parents.push([p.tag, p.props.style]);
-  } else {
-    // At creation React has built the child before its native parent.
-    for (let p = fiber?.return; p; p = p.return) {
-      if (typeof p.type === "string") parents.push([p.type, p.pendingProps?.style]);
+const initial: WeltStyleObject = {
+  color: "label", fontFamily: "system-ui", fontSize: 17, fontStyle: "normal", fontWeight: 400,
+  letterSpacing: 0, lineHeight: 0, textAlign: "natural", direction: "ltr",
+};
+const inheritedKeys = Object.keys(initial);
+const controls = new Set(["button", "input", "textarea", "select"]);
+
+interface Resolved {
+  epoch: number;
+  text: WeltStyleObject;
+  width?: number;
+  height?: number;
+  output: WeltStyleObject;
+  dependencies: number;
+}
+
+function pixels(value: WeltStyleObject[string], base?: number) {
+  if (typeof value === "number") return value;
+  if (base !== undefined && value?.endsWith("%")) return base * parseFloat(value) / 100;
+}
+
+function resolveStyle(tag: string, style: WeltStyleObject, parent: Resolved | undefined,
+  env: NativeEnvironment, epoch: number, warn: (name: string) => void): Resolved {
+  const html = !tag.startsWith("welt-");
+  const control = controls.has(tag);
+  const input = { ...style };
+  let dependencies = 0;
+  if (html) for (const key of inheritedKeys) {
+    const value = input[key];
+    if (value === "initial") input[key] = initial[key];
+    else if (value === "inherit" || value === "unset" || (value == null && (!control || key === "direction"))) {
+      dependencies |= StyleDependency.Parent;
+      const inherited = parent?.text[key] ?? (value ? initial[key] : undefined);
+      if (inherited != null) input[key] = inherited;
     }
   }
-  const context = {
-    dark: env.colorScheme === "dark", rootFontSize: 17 * (env.fontScale || 1), fontSize: 17,
-    color: "label" as string | number, width: undefined as number | undefined, height: undefined as number | undefined,
-    onUnknown(_name: string) {},
-  };
-  for (const [tag, raw] of parents.reverse()) {
-    const inherited: WeltStyleObject = { ...htmlMapping(tag,{})?.defaultStyle };
-    for (const item of [raw].flat(4)) {
-      if (item && typeof item === "object") Object.assign(inherited, item);
+  const font = parent?.text.fontSize;
+  const output = cssToNative(input, {
+    dark: env.colorScheme === "dark", rootFontSize: 17 * (env.fontScale || 1),
+    fontSize: typeof font === "number" ? font : 17, color: parent?.text.color ?? "label",
+    width: parent?.width, height: parent?.height, onUnknown: warn,
+    used(flag) { dependencies |= flag; },
+  });
+  const text: WeltStyleObject = {};
+  const box = HTML_ELEMENT_TABLE[tag]?.kind === WireElementKind.View;
+  if (html) for (const key of inheritedKeys) {
+    if (output[key] != null) text[key] = output[key];
+    if (box && key !== "direction") delete output[key];
+  }
+  if (typeof output.width === "string" || typeof output.height === "string") dependencies |= StyleDependency.Parent;
+  return { epoch, text, output, dependencies, width: pixels(output.width,parent?.width), height: pixels(output.height,parent?.height) };
+}
+
+function declarations(tag: string, props: Props): WeltStyleObject {
+  const result = { ...htmlMapping(tag,props)?.defaultStyle };
+  const raw = props.style;
+  if (Array.isArray(raw)) {
+    for (const item of raw.flat(4)) if (item && typeof item === "object") Object.assign(result,item);
+  } else if (raw && typeof raw === "object") Object.assign(result,raw);
+  return result;
+}
+
+export class PhoneStyles {
+  private readonly cache = new WeakMap<Props, Resolved>();
+  // The same element can be mounted in two places with identical props.
+  private readonly owners = new WeakMap<HostFiber, Resolved>();
+  private readonly mounted = new WeakMap<NativeNodeInstance, Resolved>();
+
+  constructor(private readonly reported: Set<string>) {}
+
+  private convert(tag: string, props: Props, parent: Resolved | undefined, env: NativeEnvironment,
+    epoch: number, fiber?: HostFiber) {
+    const result = resolveStyle(tag, declarations(tag,props), parent, env, epoch, name => {
+      if (!env.isDev) return;
+      const location = sourceLocation(fiber);
+      const key = "css:" + location.split(":")[0] + ":" + name;
+      if (this.reported.has(key)) return;
+      this.reported.add(key);
+      console.warn(`WELT_UNSUPPORTED_CSS ${location} Cannot draw ${name}. Use a supported phone style.`);
+    });
+    this.cache.set(props,result);
+    if (fiber) this.owners.set(fiber,result);
+    return result;
+  }
+
+  create(node: NativeNodeInstance, props: Props, env: NativeEnvironment, epoch: number, fiber?: HostFiber) {
+    let result = this.cache.get(props);
+    if (!result || result.epoch !== epoch || !fiber || this.owners.get(fiber) !== result) {
+      // React creates leaves first. Fill the missing path only up to the nearest cached parent.
+      const missing: HostFiber[] = [];
+      let parent: Resolved | undefined;
+      if (!node.tag.startsWith("welt-")) for (let p = fiber?.return; p; p = p.return) {
+        if (typeof p.type !== "string" || !p.pendingProps) continue;
+        if (!htmlMapping(p.type,p.pendingProps)) break;
+        const cached = this.cache.get(p.pendingProps);
+        if (cached?.epoch === epoch && this.owners.get(p) === cached) {
+          parent = cached;
+          break;
+        }
+        missing.push(p);
+      }
+      for (const p of missing.reverse()) {
+        if (typeof p.type === "string" && p.pendingProps) {
+          parent = this.convert(p.type,p.pendingProps,parent,env,epoch,p);
+        }
+      }
+      result = this.convert(node.tag,props,parent,env,epoch,fiber);
     }
-    const values = cssToNative({ fontSize: inherited.fontSize, color: inherited.color,
-      width: inherited.width, height: inherited.height },context);
-    if (typeof values.fontSize === "number") context.fontSize = values.fontSize;
-    if (values.color != null) context.color = values.color;
-    for (const key of ["width","height"] as const) {
-      const size = values[key];
-      const base = context[key];
-      context[key] = typeof size === "number" ? size :
-        typeof size === "string" && size.endsWith("%") && base !== undefined ? base * parseFloat(size) / 100 : undefined;
+    this.mounted.set(node,result);
+    return result.output;
+  }
+
+  refresh(roots: NativeNodeInstance[], env: NativeEnvironment, epoch: number, flags: number,
+    changed: Map<NativeNodeInstance, HostFiber | undefined>, send: (node: NativeNodeInstance, style: WeltStyleObject) => void) {
+    const stack = roots.slice();
+    const propagated = new Set<NativeNodeInstance>();
+    while (stack.length) {
+      const node = stack.pop()!;
+      for (const child of node.children) stack.push(child);
+      const before = this.mounted.get(node);
+      if (!before) continue;
+      const native = node.tag.startsWith("welt-");
+      const parent = native ? null : node.parent;
+      const affected = flags | (parent && propagated.has(parent) ? StyleDependency.Parent : 0);
+      if (!changed.has(node) && (native || !(before.dependencies & affected))) continue;
+      const next = this.convert(node.tag,node.props,parent ? this.mounted.get(parent) : undefined,
+        env,epoch,changed.get(node));
+      this.mounted.set(node,next);
+      if (!native && (before.width !== next.width || before.height !== next.height ||
+        inheritedKeys.some(key => before.text[key] !== next.text[key]))) propagated.add(node);
+      if (JSON.stringify(before.output) !== JSON.stringify(next.output)) send(node,next.output);
     }
   }
-  context.onUnknown = name => {
-    if (!env.isDev) return;
-    const location = sourceLocation(fiber);
-    const key = "css:" + location.split(":")[0] + ":" + name;
-    if (reported.has(key)) return;
-    reported.add(key);
-    console.warn(`WELT_UNSUPPORTED_CSS ${location} Cannot draw ${name}. Use a supported phone style.`);
-  };
-  return cssToNative(style,context);
 }

@@ -11,8 +11,7 @@ public final class WeltScreenViewController: UIViewController {
     private var lastBarItems: String?
 
     private func sendBarChange(_ id: String) {
-        guard let data = try? JSONSerialization.data(withJSONObject: ["id": id]) else { return }
-        barEvent?(slot, gen, "change", String(decoding: data, as: UTF8.self))
+        barEvent?(slot, gen, "change", weltJSON(["id": id]))
     }
 
     @objc private func pressItem(_ sender: UIBarButtonItem) {
@@ -224,7 +223,10 @@ public final class WeltTabBarController: UITabBarController, UITabBarControllerD
 public final class WeltSheetViewController: UIViewController, UISheetPresentationControllerDelegate {
     public let slot: UInt32
     public let gen: UInt32
-    public let sheetKey: String
+    public private(set) var sheetKey: String
+    private var names: [String] = []
+    private var grabber = false
+    var onCancel: ((String) -> Void)?
     public let contentRoot = UIView()
     public var onNativeDismiss: (() -> Void)?
     public var onLayoutBoundsChange: ((CGSize) -> Void)?
@@ -235,21 +237,30 @@ public final class WeltSheetViewController: UIViewController, UISheetPresentatio
         self.sheetKey = sheetKey
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .pageSheet
-        if let sheet = sheetPresentationController {
-            var detents: [UISheetPresentationController.Detent] = []
-            for name in detentNames {
-                switch name {
-                case "medium": detents.append(.medium())
-                case "large": detents.append(.large())
-                default: break
-                }
-            }
-            sheet.detents = detents.isEmpty ? [.medium(), .large()] : detents
-            sheet.prefersGrabberVisible = grabberVisible
-            sheet.prefersEdgeAttachedInCompactHeight = true
-            sheet.delegate = self
-        }
+        sheetPresentationController?.prefersEdgeAttachedInCompactHeight = true
         presentationController?.delegate = self
+        update(key: sheetKey, detents: detentNames, grabber: grabberVisible, cancel: false, initial: true)
+    }
+
+    func update(key: String, detents: [String], grabber: Bool, cancel: Bool, initial: Bool = false) {
+        sheetKey = key
+        isModalInPresentation = cancel
+        guard initial || names != detents || self.grabber != grabber else { return }
+        names = detents
+        self.grabber = grabber
+        guard let sheet = sheetPresentationController else { return }
+        let changes = {
+            var heights: [UISheetPresentationController.Detent] = []
+            if detents.contains("medium") { heights.append(.medium()) }
+            if detents.contains("large") { heights.append(.large()) }
+            sheet.detents = heights.isEmpty ? [.medium(), .large()] : heights
+            sheet.prefersGrabberVisible = grabber
+        }
+        if initial { changes() } else { sheet.animateChanges(changes) }
+    }
+
+    public func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
+        if isModalInPresentation { onCancel?(sheetKey) }
     }
 
     @available(*, unavailable)

@@ -343,14 +343,11 @@ public final class WeltWebView: UIView, WKNavigationDelegate, WKScriptMessageHan
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        let url = (webView.url?.absoluteString ?? "").replacingOccurrences(of: "\"", with: "\\\"")
-        let title = (webView.title ?? "").replacingOccurrences(of: "\"", with: "\\\"")
-        weltEmit?(weltSlot, weltGen, "load", "{\"url\":\"\(url)\",\"title\":\"\(title)\"}")
+        weltEmit?(weltSlot, weltGen, "load", weltJSON(["url": webView.url?.absoluteString ?? "", "title": webView.title ?? ""]))
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        let msg = error.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
-        weltEmit?(weltSlot, weltGen, "error", "{\"message\":\"\(msg)\"}")
+        weltEmit?(weltSlot, weltGen, "error", weltJSON(["message": error.localizedDescription]))
     }
 
     public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -447,9 +444,7 @@ public final class WeltMapView: UIView, MKMapViewDelegate, WeltNodeView {
 
     public func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
         guard let pin = view.annotation as? WeltMapAnnotation else { return }
-        let idEsc = pin.weltId.replacingOccurrences(of: "\"", with: "\\\"")
-        let titleEsc = (pin.title ?? "").replacingOccurrences(of: "\"", with: "\\\"")
-        weltEmit?(weltSlot, weltGen, "action", "{\"id\":\"\(idEsc)\",\"title\":\"\(titleEsc)\"}")
+        weltEmit?(weltSlot, weltGen, "action", weltJSON(["id": pin.weltId, "title": pin.title ?? ""]))
     }
 }
 
@@ -564,8 +559,7 @@ public final class WeltSegmentedControl: UIView, WeltNodeView {
     @objc private func handleChanged() {
         let idx = control.selectedSegmentIndex
         guard idx >= 0 && idx < segments.count else { return }
-        let esc = segments[idx].replacingOccurrences(of: "\"", with: "\\\"")
-        weltEmit?(weltSlot, weltGen, "change", "{\"index\":\(idx),\"value\":\"\(esc)\"}")
+        weltEmit?(weltSlot, weltGen, "change", weltJSON(["index": idx, "value": segments[idx]]))
     }
 
     public override func layoutSubviews() {
@@ -651,9 +645,7 @@ public final class WeltMenuView: UIButton, WeltNodeView {
         menuItems = items as NSArray
         self.menu = UIMenu(title: "", children: buildUIMenuElements(items) { [weak self] id, t, idx in
             guard let self else { return }
-            let idEsc = id.replacingOccurrences(of: "\"", with: "\\\"")
-            let tEsc = t.replacingOccurrences(of: "\"", with: "\\\"")
-            self.weltEmit?(self.weltSlot, self.weltGen, "action", "{\"id\":\"\(idEsc)\",\"title\":\"\(tEsc)\",\"index\":\(idx)}")
+            self.weltEmit?(self.weltSlot, self.weltGen, "action", weltJSON(["id": id, "title": t, "index": idx]))
         })
     }
 }
@@ -687,9 +679,7 @@ public final class WeltContextMenuView: UIView, UIContextMenuInteractionDelegate
             guard let self else { return nil }
             return UIMenu(title: self.menuTitle, children: buildUIMenuElements(self.menuItems) { [weak self] id, t, idx in
                 guard let self else { return }
-                let idEsc = id.replacingOccurrences(of: "\"", with: "\\\"")
-                let tEsc = t.replacingOccurrences(of: "\"", with: "\\\"")
-                self.weltEmit?(self.weltSlot, self.weltGen, "action", "{\"id\":\"\(idEsc)\",\"title\":\"\(tEsc)\",\"index\":\(idx)}")
+                self.weltEmit?(self.weltSlot, self.weltGen, "action", weltJSON(["id": id, "title": t, "index": idx]))
             })
         }
     }
@@ -733,9 +723,7 @@ public final class WeltToolbarView: UIView, WeltNodeView {
             let styleName = item["style"] as? String
             let action = UIAction(title: title, image: icon.flatMap { UIImage(systemName: $0) }) { [weak self] _ in
                 guard let self else { return }
-                let idEsc = id.replacingOccurrences(of: "\"", with: "\\\"")
-                let tEsc = title.replacingOccurrences(of: "\"", with: "\\\"")
-                self.weltEmit?(self.weltSlot, self.weltGen, "action", "{\"id\":\"\(idEsc)\",\"title\":\"\(tEsc)\",\"index\":\(idx)}")
+                self.weltEmit?(self.weltSlot, self.weltGen, "action", weltJSON(["id": id, "title": title, "index": idx]))
             }
             let bbi = UIBarButtonItem(primaryAction: action)
             if styleName == "prominent" || styleName == "done" {
@@ -901,7 +889,7 @@ public final class WeltColorPicker: UIColorWell, WeltNodeView {
     @objc private func handleColorChanged() {
         guard !suppressEmit, let c = selectedColor else { return }
         let hex = colorToHexString(c)
-        weltEmit?(weltSlot, weltGen, "change", "{\"value\":\"\(hex)\"}")
+        weltEmit?(weltSlot, weltGen, "change", weltJSON(["value": hex]))
     }
 }
 
@@ -948,8 +936,7 @@ public final class WeltShareLinkButton: UIButton, WeltNodeView {
         }
         vc.completionWithItemsHandler = { [weak self] activity, completed, _, _ in
             guard let self else { return }
-            let act = (activity?.rawValue ?? "").replacingOccurrences(of: "\"", with: "\\\"")
-            self.weltEmit?(self.weltSlot, self.weltGen, "action", "{\"completed\":\(completed ? "true" : "false"),\"activityType\":\"\(act)\"}")
+            self.weltEmit?(self.weltSlot, self.weltGen, "action", weltJSON(["completed": completed, "activityType": activity?.rawValue ?? ""]))
         }
         if let presenter = presenterController ?? window?.rootViewController {
             presenter.present(vc, animated: true)

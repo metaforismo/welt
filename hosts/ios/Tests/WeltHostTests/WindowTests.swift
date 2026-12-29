@@ -12,6 +12,23 @@ import UIKit
         return window
     }
 
+    func testSheetUpdatesInPlace() throws {
+        #if targetEnvironment(macCatalyst)
+        throw XCTSkip("Needs an application. Run on an iPhone simulator.")
+        #endif
+        let s = Screen(), window = mount(s)
+        defer { window.isHidden = true }
+        let presenter = try XCTUnwrap(window.rootViewController)
+        let vc = WeltSheetViewController(slot: 2, gen: 1, sheetKey: "a", detentNames: ["medium"], grabberVisible: false)
+        presenter.present(vc, animated: false)
+        defer { presenter.dismiss(animated: false) }
+        vc.update(key: "b", detents: ["large"], grabber: true, cancel: true)
+        XCTAssertTrue(presenter.presentedViewController === vc)
+        XCTAssertEqual(vc.sheetKey, "b")
+        XCTAssertEqual(vc.sheetPresentationController?.detents.first?.identifier, .large)
+        XCTAssertEqual(vc.sheetPresentationController?.prefersGrabberVisible, true)
+    }
+
     func testFocusOnCreateAndRelease() throws {
         #if targetEnvironment(macCatalyst)
         throw XCTSkip("Needs an application. Run on an iPhone simulator.")

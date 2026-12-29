@@ -51,6 +51,8 @@ try {
 }
 ```
 
+A controlled dialog stays open when `onCancel` calls `preventDefault()`. Set `open` to false in `onClose` to dismiss it.
+
 Pickers and menus size to their contents. An empty compact date or time field shows a prompt until you choose a value.
 
 Phone borders support physical and logical sides. All sides share the first color, and dotted or dashed lines appear solid.

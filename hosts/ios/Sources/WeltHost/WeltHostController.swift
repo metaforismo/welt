@@ -423,7 +423,7 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
                     }
                 } else if let itemIndex = obj["itemIndex"] as? Int {
                     for (slot, node) in self.viewTree.state.nodes where node.kind == .list {
-                        self.jsEngine.dispatchEvent(slot: slot, gen: node.gen, eventName: "itemPress", payloadJSON: "{\"index\":\(itemIndex),\"id\":\"\(itemIndex)\"}")
+                        self.jsEngine.dispatchEvent(slot: slot, gen: node.gen, eventName: "itemPress", payloadJSON: weltJSON(["index": itemIndex, "id": String(itemIndex)]))
                         ok = true
                         break
                     }

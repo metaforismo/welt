@@ -2,6 +2,12 @@
 import UIKit
 import WeltProtocol
 
+func weltJSON(_ values: [String: Any]) -> String {
+    guard JSONSerialization.isValidJSONObject(values),
+          let data = try? JSONSerialization.data(withJSONObject: values) else { return "{}" }
+    return String(decoding: data, as: UTF8.self)
+}
+
 public typealias WeltEventEmitter = (_ slot: UInt32, _ gen: UInt32, _ eventName: String, _ payloadJSON: String) -> Void
 
 public enum WeltColorResolver {
@@ -517,8 +523,7 @@ public final class WeltListView: UIView, UICollectionViewDataSource, UICollectio
 
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         let item = items[indexPath.item]
-        let escapedId = item.id.replacingOccurrences(of: "\"", with: "\\\"")
-        weltEmit?(weltSlot, weltGen, "itemPress", "{\"index\":\(indexPath.item),\"id\":\"\(escapedId)\"}")
+        weltEmit?(weltSlot, weltGen, "itemPress", weltJSON(["index": indexPath.item, "id": item.id]))
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -838,8 +843,7 @@ public final class WeltPicker: UIView, WeltNodeView {
             let actions = options.enumerated().map { idx, label in
                 UIAction(title: label, state: idx == clamped ? .on : .off) { [weak self] _ in
                     guard let self else { return }
-                    let escaped = label.replacingOccurrences(of: "\"", with: "\\\"")
-                    self.weltEmit?(self.weltSlot, self.weltGen, "change", "{\"index\":\(idx),\"value\":\"\(escaped)\"}")
+                    self.weltEmit?(self.weltSlot, self.weltGen, "change", weltJSON(["index": idx, "value": label]))
                 }
             }
             btn.changesSelectionAsPrimaryAction = false
@@ -872,8 +876,7 @@ public final class WeltPicker: UIView, WeltNodeView {
         let idx = sender.selectedSegmentIndex
         guard idx >= 0 && idx < options.count else { return }
         selectedIndex = idx
-        let escaped = options[idx].replacingOccurrences(of: "\"", with: "\\\"")
-        weltEmit?(weltSlot, weltGen, "change", "{\"index\":\(idx),\"value\":\"\(escaped)\"}")
+        weltEmit?(weltSlot, weltGen, "change", weltJSON(["index": idx, "value": options[idx]]))
     }
 
     public override func layoutSubviews() {

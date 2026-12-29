@@ -606,7 +606,7 @@ public final class WeltViewTree {
         // Fast-path root sync when there are no nav/tab/modal controllers
         let hasAnyNavOrModal = !navStacks.isEmpty || !tabBars.isEmpty || !presentedSheets.isEmpty || !presentedAlerts.isEmpty || activeRootController != nil
         if touchedNavOrModal || isReset || hasAnyNavOrModal {
-            if !hasAnyNavOrModal && navStacks.isEmpty && tabBars.isEmpty {
+            if !hasAnyNavOrModal && !state.nodes.values.contains(where: { $0.kind == .sheet }) {
                 if let container = rootContainerView {
                     syncSubviews(of: container, childSlots: state.rootChildren)
                 }
@@ -654,8 +654,7 @@ public final class WeltViewTree {
                 let nav = WeltNavStackController(slot: node.slot, gen: node.gen)
                 nav.onNativePop = { [weak self] remaining, topKey in
                     guard let self else { return }
-                    let escaped = topKey.replacingOccurrences(of: "\"", with: "\\\"")
-                    self.emitEvent?(node.slot, node.gen, "navPop", "{\"count\":\(remaining),\"topKey\":\"\(escaped)\"}")
+                    self.emitEvent?(node.slot, node.gen, "navPop", weltJSON(["count": remaining, "topKey": topKey]))
                 }
                 navStacks[node.slot] = nav
             }
@@ -963,16 +962,22 @@ public final class WeltViewTree {
         for (slot, node) in state.nodes where node.kind == .sheet {
             let isOpen = boolProp(node, "open") ?? true
             if isOpen {
-                if presentedSheets[slot] == nil, let presenter = topPresenter() {
-                    let key = stringProp(node, "sheetKey") ?? "sheet-\(slot)"
-                    let detents = stringArrayProp(node, "detents") ?? ["medium", "large"]
-                    let grabber = boolProp(node, "grabber") ?? true
+                let key = stringProp(node, "sheetKey") ?? "sheet-\(slot)"
+                let detents = stringArrayProp(node, "detents") ?? ["medium", "large"]
+                let grabber = boolProp(node, "grabber") ?? true
+                let cancel = node.eventMaskLo & (1 << 25) != 0
+                if let existing = presentedSheets[slot] {
+                    existing.update(key: key, detents: detents, grabber: grabber, cancel: cancel)
+                } else if let presenter = topPresenter() {
                     let sheetVC = WeltSheetViewController(slot: slot, gen: node.gen, sheetKey: key, detentNames: detents, grabberVisible: grabber)
-                    sheetVC.onNativeDismiss = { [weak self] in
-                        guard let self else { return }
+                    sheetVC.isModalInPresentation = cancel
+                    sheetVC.onCancel = { [weak self] key in
+                        self?.emitEvent?(slot, node.gen, "cancel", weltJSON(["key": key]))
+                    }
+                    sheetVC.onNativeDismiss = { [weak self, weak sheetVC] in
+                        guard let self, let sheetVC else { return }
                         self.presentedSheets.removeValue(forKey: slot)
-                        let escaped = key.replacingOccurrences(of: "\"", with: "\\\"")
-                        self.emitEvent?(slot, node.gen, "dismiss", "{\"key\":\"\(escaped)\"}")
+                        self.emitEvent?(slot, node.gen, "dismiss", weltJSON(["key": sheetVC.sheetKey]))
                     }
                     sheetVC.onLayoutBoundsChange = { [weak self] size in
                         guard let self, let live = self.state.nodes[slot] else { return }
@@ -1008,8 +1013,7 @@ public final class WeltViewTree {
                             let uiStyle: UIAlertAction.Style = item.style == "destructive" ? .destructive : item.style == "cancel" ? .cancel : .default
                             ac.addAction(UIAlertAction(title: item.title, style: uiStyle) { [weak self] _ in
                                 self?.presentedAlerts.removeValue(forKey: slot)
-                                let esc = item.title.replacingOccurrences(of: "\"", with: "\\\"")
-                                self?.emitEvent?(slot, node.gen, "action", "{\"index\":\(idx),\"title\":\"\(esc)\"}")
+                                self?.emitEvent?(slot, node.gen, "action", weltJSON(["index": idx, "title": item.title]))
                                 self?.emitEvent?(slot, node.gen, "dismiss", "{}")
                             })
                         }
@@ -1559,8 +1563,7 @@ public final class WeltViewTree {
         if let actionNames = stringArrayProp(node, "accessibilityActions"), !actionNames.isEmpty {
             view.accessibilityCustomActions = actionNames.map { name in
                 UIAccessibilityCustomAction(name: name) { [weak self] _ in
-                    let esc = name.replacingOccurrences(of: "\"", with: "\\\"")
-                    self?.emitEvent?(node.slot, node.gen, "action", "{\"name\":\"\(esc)\"}")
+                    self?.emitEvent?(node.slot, node.gen, "action", weltJSON(["name": name]))
                     return true
                 }
             }

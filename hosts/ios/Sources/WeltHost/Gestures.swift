@@ -247,7 +247,7 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
         )
 
         guard emitPanToJS else { return }
-        let payload = "{\"state\":\"\(stateName(gr.state))\",\"translationX\":\(trans.x),\"translationY\":\(trans.y),\"velocityX\":\(vel.x),\"velocityY\":\(vel.y)}"
+        let payload = weltJSON(["state": stateName(gr.state), "translationX": trans.x, "translationY": trans.y, "velocityX": vel.x, "velocityY": vel.y])
         emitEvent?(slot, gen, "pan", payload)
     }
 
@@ -263,7 +263,7 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
             ended: ended
         )
         guard emitPinchToJS else { return }
-        let payload = "{\"state\":\"\(stateName(gr.state))\",\"scale\":\(gr.scale),\"velocity\":\(gr.velocity)}"
+        let payload = weltJSON(["state": stateName(gr.state), "scale": gr.scale, "velocity": gr.velocity])
         emitEvent?(slot, gen, "pinch", payload)
     }
 
@@ -280,7 +280,7 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
         )
         guard emitRotateToJS else { return }
         let deg = gr.rotation * 180.0 / .pi
-        let payload = "{\"state\":\"\(stateName(gr.state))\",\"rotation\":\(gr.rotation),\"rotationDeg\":\(deg),\"velocity\":\(gr.velocity)}"
+        let payload = weltJSON(["state": stateName(gr.state), "rotation": gr.rotation, "rotationDeg": deg, "velocity": gr.velocity])
         emitEvent?(slot, gen, "rotate", payload)
     }
 
@@ -300,14 +300,13 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
         guard emitHoverToJS else { return }
         let loc = gr.location(in: view)
         let phase = gr.state == .began ? "entered" : (gr.state == .changed ? "moved" : "exited")
-        let payload = "{\"state\":\"\(phase)\",\"x\":\(loc.x),\"y\":\(loc.y)}"
+        let payload = weltJSON(["state": phase, "x": loc.x, "y": loc.y])
         emitEvent?(slot, gen, "hover", payload)
     }
 
     @objc private func handleTouchDrag(_ gr: UIPanGestureRecognizer) {
         guard let view, let window = view.window else { return }
         let pt = gr.location(in: window)
-        let escapedPayload = dragPayload.replacingOccurrences(of: "\"", with: "\\\"")
 
         switch gr.state {
         case .began:
@@ -320,7 +319,7 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
             ghost.isUserInteractionEnabled = false
             window.addSubview(ghost)
             dragGhost = ghost
-            emitEvent?(slot, gen, "drag", "{\"phase\":\"start\",\"payload\":\"\(escapedPayload)\",\"x\":\(pt.x),\"y\":\(pt.y)}")
+            emitEvent?(slot, gen, "drag", weltJSON(["phase": "start", "payload": dragPayload, "x": pt.x, "y": pt.y]))
 
         case .changed:
             dragGhost?.center = pt
@@ -334,7 +333,7 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
                     onCwhtStateChange?(next, WeltCwhtStateBit.hover, true)
                 }
             }
-            emitEvent?(slot, gen, "drag", "{\"phase\":\"move\",\"payload\":\"\(escapedPayload)\",\"x\":\(pt.x),\"y\":\(pt.y)}")
+            emitEvent?(slot, gen, "drag", weltJSON(["phase": "move", "payload": dragPayload, "x": pt.x, "y": pt.y]))
 
         case .ended:
             if let prev = activeDropHighlightSlot {
@@ -345,9 +344,9 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
             dragGhost?.removeFromSuperview()
             dragGhost = nil
             if let target = hit {
-                emitEvent?(target.slot, target.gen, "drop", "{\"payload\":\"\(escapedPayload)\",\"sourceSlot\":\(slot),\"x\":\(pt.x),\"y\":\(pt.y)}")
+                emitEvent?(target.slot, target.gen, "drop", weltJSON(["payload": dragPayload, "sourceSlot": slot, "x": pt.x, "y": pt.y]))
             }
-            emitEvent?(slot, gen, "drag", "{\"phase\":\"end\",\"dropped\":\(hit != nil ? "true" : "false"),\"payload\":\"\(escapedPayload)\"}")
+            emitEvent?(slot, gen, "drag", weltJSON(["phase": "end", "dropped": hit != nil, "payload": dragPayload]))
 
         default:
             if let prev = activeDropHighlightSlot {
@@ -356,7 +355,7 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
             }
             dragGhost?.removeFromSuperview()
             dragGhost = nil
-            emitEvent?(slot, gen, "drag", "{\"phase\":\"cancel\",\"payload\":\"\(escapedPayload)\"}")
+            emitEvent?(slot, gen, "drag", weltJSON(["phase": "cancel", "payload": dragPayload]))
         }
     }
 
@@ -366,8 +365,7 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
         let provider = NSItemProvider(object: dragPayload as NSString)
         let item = UIDragItem(itemProvider: provider)
         item.localObject = dragPayload
-        let escaped = dragPayload.replacingOccurrences(of: "\"", with: "\\\"")
-        emitEvent?(slot, gen, "drag", "{\"phase\":\"start\",\"payload\":\"\(escaped)\"}")
+        emitEvent?(slot, gen, "drag", weltJSON(["phase": "start", "payload": dragPayload]))
         return [item]
     }
 
@@ -390,8 +388,7 @@ public final class WeltGestureAttachment: NSObject, UIGestureRecognizerDelegate,
         session.loadObjects(ofClass: NSString.self) { [weak self] items in
             guard let self else { return }
             let text = (items.first as? String) ?? ""
-            let escaped = text.replacingOccurrences(of: "\"", with: "\\\"")
-            self.emitEvent?(self.slot, self.gen, "drop", "{\"payload\":\"\(escaped)\",\"x\":\(loc.x),\"y\":\(loc.y)}")
+            self.emitEvent?(self.slot, self.gen, "drop", weltJSON(["payload": text, "x": loc.x, "y": loc.y]))
         }
     }
 }

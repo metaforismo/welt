@@ -160,7 +160,7 @@ function follow(node: NativeNodeInstance) {
 export function click(node: NativeNodeInstance, payload: Props): boolean {
   const path: NativeNodeInstance[] = [];
   for (let current: NativeNodeInstance | null = node; current; current = current.parent) {
-    if (current.props.disabled || current.omitted) return false;
+    if (current.props.inert || current.props.disabled || current.omitted) return false;
     path.push(current);
   }
   let stopped = false;
@@ -197,6 +197,7 @@ const inheritedKeys = Object.keys(initial);
 const controls = new Set(["button", "input", "textarea", "select"]);
 
 interface Resolved {
+  mirror: boolean;
   epoch: number;
   text: WeltStyleObject;
   width?: number;
@@ -211,7 +212,7 @@ function pixels(value: WeltStyleObject[string], base?: number) {
 }
 
 function resolveStyle(tag: string, style: WeltStyleObject, parent: Resolved | undefined,
-  env: NativeEnvironment, epoch: number, warn: (name: string) => void): Resolved {
+  env: NativeEnvironment, epoch: number, dir: unknown, warn: (name: string) => void): Resolved {
   const html = !tag.startsWith("welt-");
   const control = controls.has(tag);
   const input = tag === "hr" ? { height: 1 / env.window.scale, ...style } as WeltStyleObject : { ...style };
@@ -238,12 +239,24 @@ function resolveStyle(tag: string, style: WeltStyleObject, parent: Resolved | un
     if (output[key] != null) text[key] = output[key];
     if (box && key !== "direction") delete output[key];
   }
+  // Layout reverses the row itself. Physical edge styles and text alignment still need mirroring.
+  // CSS direction alone preserves explicit physical alignment. HTML dir mirrors the subtree.
+  const mirror = html && output.direction === "rtl" && (dir === "rtl" || (dir == null && !!parent?.mirror));
+  if (mirror) {
+    const left=output.paddingLeft, right=output.paddingRight;
+    delete output.paddingLeft;
+    delete output.paddingRight;
+    if (left!=null) output.paddingRight=left;
+    if (right!=null) output.paddingLeft=right;
+    if (!box && output.textAlign!=="center") output.textAlign=output.textAlign==="right"?"left":"right";
+  }
   if (typeof output.width === "string" || typeof output.height === "string") dependencies |= StyleDependency.Parent;
-  return { epoch, text, output, dependencies, width: pixels(output.width,parent?.width), height: pixels(output.height,parent?.height) };
+  return { mirror, epoch, text, output, dependencies, width: pixels(output.width,parent?.width), height: pixels(output.height,parent?.height) };
 }
 
 function declarations(tag: string, props: Props): WeltStyleObject {
   const result = { ...htmlMapping(tag,props)?.defaultStyle };
+  if (props.dir==="rtl" || props.dir==="ltr") result.direction=props.dir;
   if ((tag === "td" || tag === "th") && typeof props.colSpan === "number") {
     result.flexGrow = Math.max(1, Math.trunc(props.colSpan));
   }
@@ -279,7 +292,7 @@ export class PhoneStyles {
 
   private convert(tag: string, props: Props, parent: Resolved | undefined, env: NativeEnvironment,
     epoch: number, fiber?: HostFiber) {
-    const result = resolveStyle(tag, declarations(tag,props), parent, env, epoch, name => {
+    const result = resolveStyle(tag, declarations(tag,props), parent, env, epoch, props.dir, name => {
       if (!env.isDev) return;
       const location = sourceLocation(fiber);
       const key = "css:" + location.split(":")[0] + ":" + name;
@@ -339,7 +352,7 @@ export class PhoneStyles {
       const next = this.convert(node.tag,node.props,parent ? this.mounted.get(parent) : undefined,
         env,epoch,changed.get(node));
       this.mounted.set(node,next);
-      if (!native && (before.width !== next.width || before.height !== next.height ||
+      if (!native && (before.mirror !== next.mirror || before.width !== next.width || before.height !== next.height ||
         inheritedKeys.some(key => before.text[key] !== next.text[key]))) propagated.add(node);
       if (JSON.stringify(before.output) !== JSON.stringify(next.output)) send(node,next.output);
     }
@@ -551,7 +564,7 @@ function eventFor(n: Node, extra: Props = {}) {
 }
 function disabled(n: Node) {
   for (let p: Node | null = n; p; p = p.parent)
-    if ((p === n || p.tag === "fieldset") && p.props.disabled) return true;
+    if (p.props.inert || ((p === n || p.tag === "fieldset") && p.props.disabled)) return true;
   return false;
 }
 type Send = (n: Node, props: Props) => void;
@@ -567,7 +580,7 @@ function group(n: Node, roots: Node[]) {
 }
 function syncField(n: Node, send: Send, force = false) {
   const p = n.props;
-  const patch: Props = { disabled: disabled(n) };
+  const patch: Props = { disabled: disabled(n) || truth(n.props["aria-disabled"]) };
   if (n.tag === "select") {
     const items = options(n);
     const i = items.findIndex((o) => o.value === String(p.value ?? n.fieldValue ?? p.defaultValue));
@@ -587,7 +600,7 @@ function syncField(n: Node, send: Send, force = false) {
     patch.value =
       n.kind === K.DatePicker ? timestamp(typeOf(n), value) : n.kind === K.Slider ? Number(value) : value;
   }
-  if (n.fieldLabel) patch.accessibilityLabel = n.fieldLabel;
+  if (n.fieldLabel && !p["aria-labelledby"]) patch.accessibilityLabel = n.fieldLabel;
   if (n.invalid)
     patch.accessibilityValue = (value && !p.secure && typeOf(n) !== "password" ? value + ". " : "") + n.invalid;
   const old = n.fieldPatch ?? {};
@@ -843,4 +856,79 @@ export function mediaProps(tag: string, p: Props, out: Props) {
       audioOnly: tag === "audio",
     });
   }
+}
+
+export const roles = new Set(
+  "button link heading img checkbox switch radio tab tablist list listitem table row cell alert status progressbar slider search dialog none presentation".split(
+    " ",
+  ),
+);
+function truth(value: unknown) {
+  return value != null && value !== false && value !== "false" && value !== "";
+}
+const states: Record<string, string> = {
+  expanded: "accessibilityExpanded",
+  selected: "selected",
+  checked: "accessibilityChecked",
+  pressed: "accessibilityPressed",
+  disabled: "disabled",
+  modal: "accessibilityViewIsModal",
+  required: "accessibilityRequired",
+  invalid: "accessibilityInvalid",
+  hidden: "accessibilityHidden",
+};
+export function accessibility(tag: string, p: Props, out: Props) {
+  if (tag.startsWith("welt-")) return;
+  const role = String(p.role ?? "");
+  if (roles.has(role)) {
+    if (role === "none" || role === "presentation") {
+      out.accessible = false;
+      delete out.accessibilityRole;
+    } else out.accessibilityRole = role === "heading" ? "header" : role === "img" ? "image" : role;
+  }
+  if (p["aria-level"] != null) out.accessibilityLevel = Number(p["aria-level"]);
+  for (const name in states) {
+    const v = p["aria-" + name];
+    if (v == null) continue;
+    out[states[name]!] = (name === "checked" || name === "pressed") && v === "mixed" ? v : truth(v);
+  }
+  if (p.disabled) out.disabled = true;
+  if (p["aria-current"] != null) out.selected = truth(p["aria-current"]) || truth(p["aria-selected"]);
+  if (p["aria-valuemin"] != null) out.accessibilityValueMin = Number(p["aria-valuemin"]);
+  if (p["aria-valuemax"] != null) out.accessibilityValueMax = Number(p["aria-valuemax"]);
+  if (p["aria-valuenow"] != null) out.accessibilityValueNow = Number(p["aria-valuenow"]);
+  const value = p["aria-valuetext"] ?? p["aria-valuenow"];
+  if (value != null) out.accessibilityValue = String(value);
+  if (p["aria-live"] === "polite" || p["aria-live"] === "assertive") out.accessibilityLiveRegion = p["aria-live"];
+  if (p.lang) out.accessibilityLanguage = p.lang;
+  if (p.inert) out.accessibilityHidden = true;
+  if (p.tabIndex === -1 && !controls.has(tag) && tag !== "a" && tag !== "summary") out.accessible = false;
+  if (p.title != null) out.accessibilityHint = String(p.title);
+  // Resolve ID references and their fallbacks together after siblings have committed.
+  if (p["aria-labelledby"]) delete out.accessibilityLabel;
+  if (p["aria-describedby"]) delete out.accessibilityHint;
+}
+
+export function resolveNames(n: Node, ids: Map<string, Node>, send: Send) {
+  const p = n.props;
+  const text = (refs: unknown) =>
+    String(refs ?? "")
+      .trim()
+      .split(/\s+/)
+      .map((id) => {
+        const ref = ids.get(id);
+        return ref ? contentLabel(ref) : "";
+      })
+      .filter(Boolean)
+      .join(" ");
+  const label = text(p["aria-labelledby"]) || p["aria-label"] || p.accessibilityLabel || n.fieldLabel || p.alt;
+  const hint = text(p["aria-describedby"]) || p.title || p.accessibilityHint;
+  const patch: Props = {};
+  if ((p["aria-labelledby"] || n.referenceLabel != null) && label !== n.referenceLabel)
+    patch.accessibilityLabel = label ?? null;
+  if ((p["aria-describedby"] || n.referenceHint != null) && hint !== n.referenceHint)
+    patch.accessibilityHint = hint ?? null;
+  if (Object.keys(patch).length) send(n, patch);
+  n.referenceLabel = p["aria-labelledby"] ? label : undefined;
+  n.referenceHint = p["aria-describedby"] ? hint : undefined;
 }

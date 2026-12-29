@@ -18,7 +18,7 @@ import {
 } from "./wire.js";
 
 import { StyleDependency } from "./css.js";
-import { imageSource, mediaProps, inputKind, invisible, controlProps, syncForms, fieldEvent, semanticProps, sourceLocation, listRows, contentLabel, PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
+import { accessibility, roles, resolveNames, imageSource, mediaProps, inputKind, invisible, controlProps, syncForms, fieldEvent, semanticProps, sourceLocation, listRows, contentLabel, PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
 export { HTML_ELEMENT_TABLE, type HtmlNativeMapping } from "./html.js";
 
 const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
@@ -201,10 +201,13 @@ export interface NativeNodeInstance {
   column?: WireHandle;
   ornament?: WireHandle;
   ornamentText?: string;
+  markerRTL?: boolean;
   label?: string;
   value?: string;
   location?: string;
   expanded?: boolean;
+  referenceLabel?: unknown;
+  referenceHint?: unknown;
   imageSource?: string;
   player?: ReturnType<typeof createPlayer>;
   formCount?: number;
@@ -332,6 +335,7 @@ function extractWireProps(
   mediaProps(type,props,out);
   controlProps(type,props,out);
   semanticProps(type, props, out);
+  accessibility(type,props,out);
   return out;
 }
 
@@ -485,7 +489,9 @@ export function createHostConfig(): NativeReconcilerHostConfig<
   }
 
   function ornament(container: NativeContainer, node: NativeNodeInstance, text: string, trailing = false) {
-    if (node.ornamentText === text) return;
+    const rtl = !trailing && styles.output(node)?.direction === "rtl";
+    if (node.ornamentText === text && node.markerRTL === rtl) return;
+    node.markerRTL = rtl;
     const b = ensureBuilder(container);
     node.ornamentText = text;
     if (!text) {
@@ -499,10 +505,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     if (!node.ornament) {
       const handle = node.ornament = container.pool.alloc();
       b.create(handle, WireElementKind.Text, { accessibilityHidden: true });
-      b.setStyle(handle, compileStyleObject(trailing ? { color: "secondaryLabel", marginLeft: "auto" } :
-        { width: 24, textAlign: "right", flexShrink: 0 }));
       b.insert(handle, node.handle, trailing ? WIRE_INDEX_APPEND : 0);
     }
+    b.setStyle(node.ornament, compileStyleObject(trailing ? { color: "secondaryLabel", marginLeft: "auto" } :
+      { width: 24, textAlign: rtl ? "left" : "right", flexShrink: 0 }));
     b.setText(node.ornament, text, false);
   }
 
@@ -548,6 +554,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       node.ornamentText = node.label = node.value = undefined;
       if (node.formCount) container.formsDirty = true;
       node.player?.dispose();
+      node.referenceLabel=node.referenceHint=undefined;
       node.imageSource=undefined;
       node.fieldPatch = undefined;
       node.deferred = true;
@@ -667,9 +674,14 @@ export function createHostConfig(): NativeReconcilerHostConfig<
   }
 
   function syncStructures(container: NativeContainer) {
+    const ids=new Map<string,NativeNodeInstance>();
+    const references:NativeNodeInstance[]=[];
     const stack = container.rootChildren.slice();
     while (stack.length) {
       const node = stack.pop()!;
+      if (node.props.id!=null) ids.set(String(node.props.id),node);
+      if (node.props["aria-labelledby"] || node.props["aria-describedby"] ||
+          node.referenceLabel!=null || node.referenceHint!=null) references.push(node);
       if (node.tag==="img") syncImage(container,node);
       node.player?.sync();
       if (node.tag === "select") continue;
@@ -693,6 +705,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         ensureBuilder(container).registerEvents(node.handle,node.eventMask);
       }
     });
+    for(const n of references) resolveNames(n,ids,(node,props)=>ensureBuilder(container).updateProps(node.handle,props));
   }
 
   const paragraphs = new Set<NativeNodeInstance>();
@@ -778,6 +791,9 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         container.formsDirty = true;
       }
       const style = styles.create(inst, props, currentEnv, styleEpoch, fiber);
+      if (!type.startsWith("welt-") && props.role && !roles.has(String(props.role))) {
+        warn(sourceLocation(fiber),"role:"+props.role,"Unsupported role "+props.role);
+      }
       if (type==="img" && props.alt==null) warn(sourceLocation(fiber),"alt","Give img an alt attribute.");
       if (type==="video" || type==="audio") inst.player=createPlayer(container,inst,flush);
       if (type==="input" && props.type==="file") warn(sourceLocation(fiber),"file","input type=file is unsupported.");
@@ -1020,7 +1036,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         b.updateProps(instance.handle, diff);
       }
 
-      if (prevProps.style !== nextProps.style || prevProps.colSpan !== nextProps.colSpan || prevProps.rows !== nextProps.rows || prevProps.width!==nextProps.width || prevProps.height!==nextProps.height) changed.set(instance, fiber);
+      if (prevProps.style !== nextProps.style || prevProps.colSpan !== nextProps.colSpan || prevProps.rows !== nextProps.rows || prevProps.dir!==nextProps.dir || prevProps.width!==nextProps.width || prevProps.height!==nextProps.height) changed.set(instance, fiber);
 
       // Diff selectable text flag
       if (instance.kind === WireElementKind.Text) {
@@ -1196,6 +1212,9 @@ export function mountNativeApp(
     const node = container.liveBySlot.get(slot);
     if (!node || node.handle.gen !== gen) {
       return false; // Refuse stale handle events silently
+    }
+    for (let p:NativeNodeInstance|null=node;p;p=p.parent) {
+      if (p.props.inert && ["press","change","submit","focus"].includes(eventName)) return false;
     }
     const handler = node.handlers.get(eventName);
     const htmlClick = eventName === "press" && !!htmlMapping(node.tag, node.props);

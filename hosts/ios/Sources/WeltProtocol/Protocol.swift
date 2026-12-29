@@ -144,43 +144,25 @@ public struct WeltDecodedCommit: Sendable {
 }
 
 @inline(__always)
-private func readUInt16LE(_ data: Data, _ offset: Int) -> UInt16 {
-    let i = data.startIndex + offset
-    return UInt16(data[i]) | (UInt16(data[i + 1]) << 8)
+private func readUInt16LE(_ raw: UnsafeRawBufferPointer, _ offset: Int) -> UInt16 {
+    UInt16(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt16.self))
 }
 
 @inline(__always)
-private func readUInt32LE(_ data: Data, _ offset: Int) -> UInt32 {
-    let i = data.startIndex + offset
-    return UInt32(data[i])
-        | (UInt32(data[i + 1]) << 8)
-        | (UInt32(data[i + 2]) << 16)
-        | (UInt32(data[i + 3]) << 24)
+private func readUInt32LE(_ raw: UnsafeRawBufferPointer, _ offset: Int) -> UInt32 {
+    UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
 }
 
 @inline(__always)
-private func readUInt64LE(_ data: Data, _ offset: Int) -> UInt64 {
-    let lo = UInt64(readUInt32LE(data, offset))
-    let hi = UInt64(readUInt32LE(data, offset + 4))
-    return lo | (hi << 32)
+private func readUInt64LE(_ raw: UnsafeRawBufferPointer, _ offset: Int) -> UInt64 {
+    UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
 }
 
-private func isValidStrictUTF8(_ slice: Data) -> String? {
-    // Reject invalid UTF-8 byte sequences strictly (matching TextDecoder fatal:true).
-    var decoder = UTF8()
-    var iter = slice.makeIterator()
-    var scalars: [UnicodeScalar] = []
-    scalars.reserveCapacity(slice.count)
-    while true {
-        switch decoder.decode(&iter) {
-        case .scalarValue(let s):
-            scalars.append(s)
-        case .emptyInput:
-            return String(String.UnicodeScalarView(scalars))
-        case .error:
-            return nil
-        }
-    }
+@inline(__always)
+private func decodeStrictUTF8(_ raw: UnsafeRawBufferPointer, _ offset: Int, _ count: Int) -> String? {
+    if count == 0 { return "" }
+    let sub = UnsafeRawBufferPointer(rebasing: raw[offset..<(offset + count)])
+    return String(bytes: sub, encoding: .utf8)
 }
 
 private func isValidAllocatedHandle(_ slot: UInt32, _ gen: UInt32) -> Bool {
@@ -191,24 +173,24 @@ private func isRootHandle(_ slot: UInt32, _ gen: UInt32) -> Bool {
     slot == 0 && gen == 0
 }
 
-private func decodeStyleRecords(_ payload: Data, rowIndex: Int) -> Result<[WeltStyleRecord], WeltProtocolError> {
-    if payload.count % WeltProtocolConstants.styleRecordSize != 0 {
+private func decodeStyleRecords(_ raw: UnsafeRawBufferPointer, base: Int, count bytesLen: Int, rowIndex: Int) -> Result<[WeltStyleRecord], WeltProtocolError> {
+    if bytesLen % WeltProtocolConstants.styleRecordSize != 0 {
         return .failure(WeltProtocolError(
             code: "INVALID_STYLE_RECORD",
             rowIndex: rowIndex,
-            reason: "Style payload length \(payload.count) is not a multiple of 8"
+            reason: "Style payload length \(bytesLen) is not a multiple of 8"
         ))
     }
-    let count = payload.count / WeltProtocolConstants.styleRecordSize
+    let count = bytesLen / WeltProtocolConstants.styleRecordSize
     var records: [WeltStyleRecord] = []
     records.reserveCapacity(count)
 
     for i in 0..<count {
-        let off = i * WeltProtocolConstants.styleRecordSize
-        let propId = readUInt16LE(payload, off)
-        let tagRaw = payload[payload.startIndex + off + 2]
-        let flags = payload[payload.startIndex + off + 3]
-        let rawVal = readUInt32LE(payload, off + 4)
+        let off = base + i * WeltProtocolConstants.styleRecordSize
+        let propId = readUInt16LE(raw, off)
+        let tagRaw = raw[off + 2]
+        let flags = raw[off + 3]
+        let rawVal = readUInt32LE(raw, off + 4)
 
         if propId < 1 || propId > WeltProtocolConstants.stylePropIdMax {
             return .failure(WeltProtocolError(
@@ -257,19 +239,19 @@ private func decodeStyleRecords(_ payload: Data, rowIndex: Int) -> Result<[WeltS
     return .success(records)
 }
 
-private func decodeProps(_ payload: Data, rowIndex: Int) -> Result<[String: WeltPropValue], WeltProtocolError> {
-    if payload.isEmpty {
+private func decodeProps(_ raw: UnsafeRawBufferPointer, base: Int, count bytesLen: Int, rowIndex: Int) -> Result<[String: WeltPropValue], WeltProtocolError> {
+    if bytesLen == 0 {
         return .success([:])
     }
-    if payload.count < 4 {
+    if bytesLen < 4 {
         return .failure(WeltProtocolError(
             code: "INVALID_PROP_PAYLOAD",
             rowIndex: rowIndex,
-            reason: "Prop payload too short (\(payload.count) bytes)"
+            reason: "Prop payload too short (\(bytesLen) bytes)"
         ))
     }
-    let entryCount = Int(readUInt16LE(payload, 0))
-    let reserved = readUInt16LE(payload, 2)
+    let entryCount = Int(readUInt16LE(raw, base))
+    let reserved = readUInt16LE(raw, base + 2)
     if reserved != 0 || entryCount > WeltProtocolConstants.maxPropEntries {
         return .failure(WeltProtocolError(
             code: "INVALID_PROP_PAYLOAD",
@@ -283,34 +265,33 @@ private func decodeProps(_ payload: Data, rowIndex: Int) -> Result<[String: Welt
     out.reserveCapacity(entryCount)
 
     for i in 0..<entryCount {
-        if cur + 4 > payload.count {
+        if cur + 4 > bytesLen {
             return .failure(WeltProtocolError(
                 code: "INVALID_PROP_PAYLOAD",
                 rowIndex: rowIndex,
                 reason: "Truncated prop entry header \(i)"
             ))
         }
-        let keyLen = Int(readUInt16LE(payload, cur))
-        let valTag = payload[payload.startIndex + cur + 2]
-        let entryRes = payload[payload.startIndex + cur + 3]
+        let keyLen = Int(readUInt16LE(raw, base + cur))
+        let valTag = raw[base + cur + 2]
+        let entryRes = raw[base + cur + 3]
         cur += 4
 
-        if entryRes != 0 || keyLen == 0 || keyLen > 128 || cur + keyLen > payload.count {
+        if entryRes != 0 || keyLen == 0 || keyLen > 128 || cur + keyLen > bytesLen {
             return .failure(WeltProtocolError(
                 code: "INVALID_PROP_PAYLOAD",
                 rowIndex: rowIndex,
                 reason: "Invalid prop key header at entry \(i)"
             ))
         }
-        let keySlice = payload[(payload.startIndex + cur)..<(payload.startIndex + cur + keyLen)]
-        cur += keyLen
-        guard let key = isValidStrictUTF8(keySlice) else {
+        guard let key = decodeStrictUTF8(raw, base + cur, keyLen) else {
             return .failure(WeltProtocolError(
                 code: "INVALID_UTF8",
                 rowIndex: rowIndex,
                 reason: "Invalid UTF-8 in prop key at entry \(i)"
             ))
         }
+        cur += keyLen
         if key == "__proto__" || key == "constructor" || key == "prototype" {
             return .failure(WeltProtocolError(
                 code: "INVALID_PROP_PAYLOAD",
@@ -323,51 +304,50 @@ private func decodeProps(_ payload: Data, rowIndex: Int) -> Result<[String: Welt
         case 0: // Null
             out[key] = .null
         case 1: // Bool
-            if cur + 1 > payload.count {
+            if cur + 1 > bytesLen {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated bool prop"))
             }
-            let b = payload[payload.startIndex + cur]
+            let b = raw[base + cur]
             cur += 1
             if b != 0 && b != 1 {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Invalid bool byte \(b)"))
             }
             out[key] = .bool(b == 1)
         case 2: // Int32
-            if cur + 4 > payload.count {
+            if cur + 4 > bytesLen {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated int32 prop"))
             }
-            out[key] = .int32(Int32(bitPattern: readUInt32LE(payload, cur)))
+            out[key] = .int32(Int32(bitPattern: readUInt32LE(raw, base + cur)))
             cur += 4
         case 3: // Float64
-            if cur + 8 > payload.count {
+            if cur + 8 > bytesLen {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated float64 prop"))
             }
-            let d = Double(bitPattern: readUInt64LE(payload, cur))
+            let d = Double(bitPattern: readUInt64LE(raw, base + cur))
             cur += 8
             if !d.isFinite {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Non-finite float64 prop"))
             }
             out[key] = .float64(d)
         case 4: // String
-            if cur + 4 > payload.count {
+            if cur + 4 > bytesLen {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated string length"))
             }
-            let len = Int(readUInt32LE(payload, cur))
+            let len = Int(readUInt32LE(raw, base + cur))
             cur += 4
-            if len < 0 || cur + len > payload.count {
+            if len < 0 || cur + len > bytesLen {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated string body"))
             }
-            let slice = payload[(payload.startIndex + cur)..<(payload.startIndex + cur + len)]
-            cur += len
-            guard let s = isValidStrictUTF8(slice) else {
+            guard let s = decodeStrictUTF8(raw, base + cur, len) else {
                 return .failure(WeltProtocolError(code: "INVALID_UTF8", rowIndex: rowIndex, reason: "Invalid UTF-8 in string prop"))
             }
+            cur += len
             out[key] = .string(s)
         case 5: // StringArray
-            if cur + 4 > payload.count {
+            if cur + 4 > bytesLen {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated string array count"))
             }
-            let count = readUInt32LE(payload, cur)
+            let count = readUInt32LE(raw, base + cur)
             cur += 4
             if count > WeltProtocolConstants.maxStringArrayItems {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "String array too large"))
@@ -375,37 +355,36 @@ private func decodeProps(_ payload: Data, rowIndex: Int) -> Result<[String: Welt
             var items: [String] = []
             items.reserveCapacity(Int(count))
             for _ in 0..<Int(count) {
-                if cur + 4 > payload.count {
+                if cur + 4 > bytesLen {
                     return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated string array item len"))
                 }
-                let len = Int(readUInt32LE(payload, cur))
+                let len = Int(readUInt32LE(raw, base + cur))
                 cur += 4
-                if len < 0 || cur + len > payload.count {
+                if len < 0 || cur + len > bytesLen {
                     return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated string array item body"))
                 }
-                let slice = payload[(payload.startIndex + cur)..<(payload.startIndex + cur + len)]
-                cur += len
-                guard let s = isValidStrictUTF8(slice) else {
+                guard let s = decodeStrictUTF8(raw, base + cur, len) else {
                     return .failure(WeltProtocolError(code: "INVALID_UTF8", rowIndex: rowIndex, reason: "Invalid UTF-8 in string array"))
                 }
+                cur += len
                 items.append(s)
             }
             out[key] = .stringArray(items)
         case 6: // Json
-            if cur + 4 > payload.count {
+            if cur + 4 > bytesLen {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated json length"))
             }
-            let len = Int(readUInt32LE(payload, cur))
+            let len = Int(readUInt32LE(raw, base + cur))
             cur += 4
-            if len < 0 || cur + len > payload.count {
+            if len < 0 || cur + len > bytesLen {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Truncated json body"))
             }
-            let slice = payload[(payload.startIndex + cur)..<(payload.startIndex + cur + len)]
-            cur += len
-            guard let s = isValidStrictUTF8(slice) else {
+            guard let s = decodeStrictUTF8(raw, base + cur, len) else {
                 return .failure(WeltProtocolError(code: "INVALID_UTF8", rowIndex: rowIndex, reason: "Invalid UTF-8 in json prop"))
             }
-            if (try? JSONSerialization.jsonObject(with: Data(slice), options: [.fragmentsAllowed])) == nil {
+            let jsonData = Data(UnsafeRawBufferPointer(rebasing: raw[(base + cur)..<(base + cur + len)]))
+            cur += len
+            if (try? JSONSerialization.jsonObject(with: jsonData, options: [.fragmentsAllowed])) == nil {
                 return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: rowIndex, reason: "Invalid JSON in prop \(key)"))
             }
             out[key] = .json(s)
@@ -414,11 +393,11 @@ private func decodeProps(_ payload: Data, rowIndex: Int) -> Result<[String: Welt
         }
     }
 
-    if cur != payload.count {
+    if cur != bytesLen {
         return .failure(WeltProtocolError(
             code: "INVALID_PROP_PAYLOAD",
             rowIndex: rowIndex,
-            reason: "Trailing \(payload.count - cur) bytes in prop payload"
+            reason: "Trailing \(bytesLen - cur) bytes in prop payload"
         ))
     }
     return .success(out)
@@ -432,200 +411,205 @@ public func decodeWeltCommit(_ data: Data) -> Result<WeltDecodedCommit, WeltProt
             reason: "Buffer length \(data.count) < 32"
         ))
     }
-    let magic = readUInt32LE(data, 0)
-    if magic != WeltProtocolConstants.magic {
-        return .failure(WeltProtocolError(code: "BAD_MAGIC", rowIndex: -1, reason: "Bad magic 0x\(String(magic, radix: 16))"))
-    }
-    let version = readUInt32LE(data, 4)
-    if version != WeltProtocolConstants.version {
-        return .failure(WeltProtocolError(code: "UNSUPPORTED_VERSION", rowIndex: -1, reason: "Unsupported version \(version)"))
-    }
-    let commitSeq = readUInt32LE(data, 8)
-    let flags = readUInt32LE(data, 12)
-    let rowCount = readUInt32LE(data, 16)
-    let rowStride = readUInt32LE(data, 20)
-    let payloadOffset = readUInt32LE(data, 24)
-    let payloadLength = readUInt32LE(data, 28)
-
-    if commitSeq == 0 {
-        return .failure(WeltProtocolError(code: "NON_MONOTONIC_SEQ", rowIndex: -1, reason: "commitSeq must be >= 1"))
-    }
-    if (flags & ~WeltProtocolConstants.validHeaderFlags) != 0 {
-        return .failure(WeltProtocolError(code: "INVALID_FLAGS", rowIndex: -1, reason: "Unknown header flags"))
-    }
-    if rowStride != UInt32(WeltProtocolConstants.rowStride) {
-        return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "Invalid rowStride \(rowStride)"))
-    }
-    if rowCount > WeltProtocolConstants.maxRows {
-        return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "rowCount \(rowCount) exceeds limit"))
-    }
-    let expectedPayloadOffset = UInt64(WeltProtocolConstants.headerSize) + UInt64(rowCount) * UInt64(WeltProtocolConstants.rowStride)
-    if UInt64(payloadOffset) != expectedPayloadOffset {
-        return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "payloadOffset mismatch"))
-    }
-    if payloadLength > WeltProtocolConstants.maxPayloadBytes {
-        return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "payloadLength exceeds limit"))
-    }
-    if UInt64(payloadOffset) + UInt64(payloadLength) != UInt64(data.count) {
-        return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "Buffer length mismatch"))
-    }
-
-    var ops: [WeltDecodedOp] = []
-    ops.reserveCapacity(Int(rowCount))
-
-    for i in 0..<Int(rowCount) {
-        let off = WeltProtocolConstants.headerSize + i * WeltProtocolConstants.rowStride
-        let opcode = readUInt32LE(data, off)
-        let targetSlot = readUInt32LE(data, off + 4)
-        let targetGen = readUInt32LE(data, off + 8)
-        let argA = readUInt32LE(data, off + 12)
-        let argB = readUInt32LE(data, off + 16)
-        let argC = readUInt32LE(data, off + 20)
-        let pOff = readUInt32LE(data, off + 24)
-        let pLen = readUInt32LE(data, off + 28)
-
-        if pLen == 0 && pOff != 0 {
-            return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "Non-zero payloadOff with zero payloadLen"))
+    return data.withUnsafeBytes { raw in
+        let magic = readUInt32LE(raw, 0)
+        if magic != WeltProtocolConstants.magic {
+            return .failure(WeltProtocolError(code: "BAD_MAGIC", rowIndex: -1, reason: "Bad magic 0x\(String(magic, radix: 16))"))
         }
-        if pOff > payloadLength || pLen > payloadLength - pOff {
-            return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "Payload out of bounds"))
+        let version = readUInt32LE(raw, 4)
+        if version != WeltProtocolConstants.version {
+            return .failure(WeltProtocolError(code: "UNSUPPORTED_VERSION", rowIndex: -1, reason: "Unsupported version \(version)"))
+        }
+        let commitSeq = readUInt32LE(raw, 8)
+        let flags = readUInt32LE(raw, 12)
+        let rowCount = readUInt32LE(raw, 16)
+        let rowStride = readUInt32LE(raw, 20)
+        let payloadOffset = readUInt32LE(raw, 24)
+        let payloadLength = readUInt32LE(raw, 28)
+
+        if commitSeq == 0 {
+            return .failure(WeltProtocolError(code: "NON_MONOTONIC_SEQ", rowIndex: -1, reason: "commitSeq must be >= 1"))
+        }
+        if (flags & ~WeltProtocolConstants.validHeaderFlags) != 0 {
+            return .failure(WeltProtocolError(code: "INVALID_FLAGS", rowIndex: -1, reason: "Unknown header flags"))
+        }
+        if rowStride != UInt32(WeltProtocolConstants.rowStride) {
+            return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "Invalid rowStride \(rowStride)"))
+        }
+        if rowCount > WeltProtocolConstants.maxRows {
+            return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "rowCount \(rowCount) exceeds limit"))
+        }
+        let expectedPayloadOffset = UInt64(WeltProtocolConstants.headerSize) + UInt64(rowCount) * UInt64(WeltProtocolConstants.rowStride)
+        if UInt64(payloadOffset) != expectedPayloadOffset {
+            return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "payloadOffset mismatch"))
+        }
+        if payloadLength > WeltProtocolConstants.maxPayloadBytes {
+            return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "payloadLength exceeds limit"))
+        }
+        if UInt64(payloadOffset) + UInt64(payloadLength) != UInt64(raw.count) {
+            return .failure(WeltProtocolError(code: "INVALID_HEADER", rowIndex: -1, reason: "Buffer length mismatch"))
         }
 
-        let payload: Data
-        if pLen == 0 {
-            payload = Data()
-        } else {
-            let start = data.startIndex + Int(payloadOffset) + Int(pOff)
-            payload = data[start..<(start + Int(pLen))]
-        }
+        var ops: [WeltDecodedOp] = []
+        ops.reserveCapacity(Int(rowCount))
+        let payloadBase = Int(payloadOffset)
 
-        switch opcode {
-        case 1: // CREATE
-            if !isValidAllocatedHandle(targetSlot, targetGen) {
-                return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid CREATE handle"))
+        for i in 0..<Int(rowCount) {
+            let off = WeltProtocolConstants.headerSize + i * WeltProtocolConstants.rowStride
+            let opcode = readUInt32LE(raw, off)
+            let targetSlot = readUInt32LE(raw, off + 4)
+            let targetGen = readUInt32LE(raw, off + 8)
+            let argA = readUInt32LE(raw, off + 12)
+            let argB = readUInt32LE(raw, off + 16)
+            let argC = readUInt32LE(raw, off + 20)
+            let pOff = readUInt32LE(raw, off + 24)
+            let pLen = readUInt32LE(raw, off + 28)
+
+            if pLen == 0 && pOff != 0 {
+                return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "Non-zero payloadOff with zero payloadLen"))
             }
-            guard let kind = WeltElementKind(rawValue: argA) else {
-                return .failure(WeltProtocolError(code: "UNKNOWN_ELEMENT_KIND", rowIndex: i, reason: "Unknown element kind \(argA)"))
+            if pOff > payloadLength || pLen > payloadLength - pOff {
+                return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "Payload out of bounds"))
             }
-            if argB > WeltProtocolConstants.maxStyleId || argC != 0 {
-                return .failure(WeltProtocolError(code: "UNKNOWN_STYLE_ID", rowIndex: i, reason: "Invalid CREATE styleId"))
-            }
-            switch decodeProps(payload, rowIndex: i) {
-            case .failure(let err): return .failure(err)
-            case .success(let props):
-                ops.append(.create(slot: targetSlot, gen: targetGen, kind: kind, styleId: argB, props: props))
-            }
-        case 2: // UPDATE_PROPS
-            if !isValidAllocatedHandle(targetSlot, targetGen) {
-                return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid UPDATE_PROPS handle"))
-            }
-            if argA != 0 || argC != 0 {
-                return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: i, reason: "Invalid UPDATE_PROPS args"))
-            }
-            if argB != 0 && argB != WeltProtocolConstants.styleIdClear && argB > WeltProtocolConstants.maxStyleId {
-                return .failure(WeltProtocolError(code: "UNKNOWN_STYLE_ID", rowIndex: i, reason: "Invalid styleIdAction"))
-            }
-            switch decodeProps(payload, rowIndex: i) {
-            case .failure(let err): return .failure(err)
-            case .success(let props):
-                ops.append(.updateProps(slot: targetSlot, gen: targetGen, styleIdAction: argB, props: props))
-            }
-        case 3: // INSERT
-            if pLen != 0 {
-                return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "INSERT cannot have payload"))
-            }
-            if !isValidAllocatedHandle(targetSlot, targetGen) {
-                return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid INSERT child handle"))
-            }
-            if !(isRootHandle(argA, argB) || isValidAllocatedHandle(argA, argB)) {
-                return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid INSERT parent handle"))
-            }
-            ops.append(.insert(slot: targetSlot, gen: targetGen, parentSlot: argA, parentGen: argB, index: argC))
-        case 4: // REMOVE
-            if pLen != 0 {
-                return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "REMOVE cannot have payload"))
-            }
-            if !isValidAllocatedHandle(targetSlot, targetGen) {
-                return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid REMOVE handle"))
-            }
-            if (argA & ~WeltProtocolConstants.validRemoveFlags) != 0 || argB != 0 || argC != 0 {
-                return .failure(WeltProtocolError(code: "INVALID_FLAGS", rowIndex: i, reason: "Invalid REMOVE flags"))
-            }
-            ops.append(.remove(slot: targetSlot, gen: targetGen, destroy: (argA & WeltProtocolConstants.removeFlagDestroy) != 0))
-        case 5: // MOVE
-            if pLen != 0 {
-                return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "MOVE cannot have payload"))
-            }
-            if !isValidAllocatedHandle(targetSlot, targetGen) {
-                return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid MOVE child handle"))
-            }
-            if !(isRootHandle(argA, argB) || isValidAllocatedHandle(argA, argB)) {
-                return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid MOVE parent handle"))
-            }
-            ops.append(.move(slot: targetSlot, gen: targetGen, parentSlot: argA, parentGen: argB, newIndex: argC))
-        case 6: // TEXT
-            if !isValidAllocatedHandle(targetSlot, targetGen) {
-                return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid TEXT handle"))
-            }
-            if (argA & ~WeltProtocolConstants.validTextFlags) != 0 || argB != 0 || argC != 0 {
-                return .failure(WeltProtocolError(code: "INVALID_FLAGS", rowIndex: i, reason: "Invalid TEXT flags"))
-            }
-            guard let text = isValidStrictUTF8(payload) else {
-                return .failure(WeltProtocolError(code: "INVALID_UTF8", rowIndex: i, reason: "Invalid UTF-8 in TEXT payload"))
-            }
-            ops.append(.text(slot: targetSlot, gen: targetGen, selectable: (argA & WeltProtocolConstants.textFlagSelectable) != 0, text: text))
-        case 7: // STYLE_TABLE
-            if argC != 0 {
-                return .failure(WeltProtocolError(code: "INVALID_STYLE_RECORD", rowIndex: i, reason: "Non-zero argC on STYLE_TABLE"))
-            }
-            switch decodeStyleRecords(payload, rowIndex: i) {
-            case .failure(let err): return .failure(err)
-            case .success(let records):
-                if targetSlot == 0 && targetGen == 0 {
-                    if argA < 1 || argA > WeltProtocolConstants.maxStyleId || argB != 0 {
-                        return .failure(WeltProtocolError(code: "UNKNOWN_STYLE_ID", rowIndex: i, reason: "Invalid style table id"))
-                    }
-                    ops.append(.defineStyleTable(styleId: argA, records: records))
-                } else {
-                    if !isValidAllocatedHandle(targetSlot, targetGen) {
-                        return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid STYLE_TABLE target handle"))
-                    }
-                    if argA != 0 && argA != WeltProtocolConstants.styleIdClear && argA > WeltProtocolConstants.maxStyleId {
-                        return .failure(WeltProtocolError(code: "UNKNOWN_STYLE_ID", rowIndex: i, reason: "Invalid baseStyleId"))
-                    }
-                    if argB != 0 && argB != 1 {
-                        return .failure(WeltProtocolError(code: "INVALID_FLAGS", rowIndex: i, reason: "Invalid node style mode"))
-                    }
-                    ops.append(.setNodeStyle(slot: targetSlot, gen: targetGen, baseStyleId: argA, patch: argB == 1, records: records))
+
+            let pStart = payloadBase + Int(pOff)
+            let pCount = Int(pLen)
+
+            switch opcode {
+            case 1: // CREATE
+                if !isValidAllocatedHandle(targetSlot, targetGen) {
+                    return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid CREATE handle"))
                 }
+                guard let kind = WeltElementKind(rawValue: argA) else {
+                    return .failure(WeltProtocolError(code: "UNKNOWN_ELEMENT_KIND", rowIndex: i, reason: "Unknown element kind \(argA)"))
+                }
+                if argB > WeltProtocolConstants.maxStyleId || argC != 0 {
+                    return .failure(WeltProtocolError(code: "UNKNOWN_STYLE_ID", rowIndex: i, reason: "Invalid CREATE styleId"))
+                }
+                switch decodeProps(raw, base: pStart, count: pCount, rowIndex: i) {
+                case .failure(let err): return .failure(err)
+                case .success(let props):
+                    ops.append(.create(slot: targetSlot, gen: targetGen, kind: kind, styleId: argB, props: props))
+                }
+            case 2: // UPDATE_PROPS
+                if !isValidAllocatedHandle(targetSlot, targetGen) {
+                    return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid UPDATE_PROPS handle"))
+                }
+                if argA != 0 || argC != 0 {
+                    return .failure(WeltProtocolError(code: "INVALID_PROP_PAYLOAD", rowIndex: i, reason: "Invalid UPDATE_PROPS args"))
+                }
+                if argB != 0 && argB != WeltProtocolConstants.styleIdClear && argB > WeltProtocolConstants.maxStyleId {
+                    return .failure(WeltProtocolError(code: "UNKNOWN_STYLE_ID", rowIndex: i, reason: "Invalid styleIdAction"))
+                }
+                switch decodeProps(raw, base: pStart, count: pCount, rowIndex: i) {
+                case .failure(let err): return .failure(err)
+                case .success(let props):
+                    ops.append(.updateProps(slot: targetSlot, gen: targetGen, styleIdAction: argB, props: props))
+                }
+            case 3: // INSERT
+                if pLen != 0 {
+                    return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "INSERT cannot have payload"))
+                }
+                if !isValidAllocatedHandle(targetSlot, targetGen) {
+                    return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid INSERT child handle"))
+                }
+                if !(isRootHandle(argA, argB) || isValidAllocatedHandle(argA, argB)) {
+                    return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid INSERT parent handle"))
+                }
+                ops.append(.insert(slot: targetSlot, gen: targetGen, parentSlot: argA, parentGen: argB, index: argC))
+            case 4: // REMOVE
+                if pLen != 0 {
+                    return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "REMOVE cannot have payload"))
+                }
+                if !isValidAllocatedHandle(targetSlot, targetGen) {
+                    return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid REMOVE handle"))
+                }
+                if (argA & ~WeltProtocolConstants.validRemoveFlags) != 0 || argB != 0 || argC != 0 {
+                    return .failure(WeltProtocolError(code: "INVALID_FLAGS", rowIndex: i, reason: "Invalid REMOVE flags"))
+                }
+                ops.append(.remove(slot: targetSlot, gen: targetGen, destroy: (argA & WeltProtocolConstants.removeFlagDestroy) != 0))
+            case 5: // MOVE
+                if pLen != 0 {
+                    return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "MOVE cannot have payload"))
+                }
+                if !isValidAllocatedHandle(targetSlot, targetGen) {
+                    return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid MOVE child handle"))
+                }
+                if !(isRootHandle(argA, argB) || isValidAllocatedHandle(argA, argB)) {
+                    return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid MOVE parent handle"))
+                }
+                ops.append(.move(slot: targetSlot, gen: targetGen, parentSlot: argA, parentGen: argB, newIndex: argC))
+            case 6: // TEXT
+                if !isValidAllocatedHandle(targetSlot, targetGen) {
+                    return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid TEXT handle"))
+                }
+                if (argA & ~WeltProtocolConstants.validTextFlags) != 0 || argB != 0 || argC != 0 {
+                    return .failure(WeltProtocolError(code: "INVALID_FLAGS", rowIndex: i, reason: "Invalid TEXT flags"))
+                }
+                guard let text = decodeStrictUTF8(raw, pStart, pCount) else {
+                    return .failure(WeltProtocolError(code: "INVALID_UTF8", rowIndex: i, reason: "Invalid UTF-8 in TEXT payload"))
+                }
+                ops.append(.text(slot: targetSlot, gen: targetGen, selectable: (argA & WeltProtocolConstants.textFlagSelectable) != 0, text: text))
+            case 7: // STYLE_TABLE
+                if argC != 0 {
+                    return .failure(WeltProtocolError(code: "INVALID_STYLE_RECORD", rowIndex: i, reason: "Non-zero argC on STYLE_TABLE"))
+                }
+                switch decodeStyleRecords(raw, base: pStart, count: pCount, rowIndex: i) {
+                case .failure(let err): return .failure(err)
+                case .success(let records):
+                    if targetSlot == 0 && targetGen == 0 {
+                        if argA < 1 || argA > WeltProtocolConstants.maxStyleId || argB != 0 {
+                            return .failure(WeltProtocolError(code: "UNKNOWN_STYLE_ID", rowIndex: i, reason: "Invalid style table id"))
+                        }
+                        ops.append(.defineStyleTable(styleId: argA, records: records))
+                    } else {
+                        if !isValidAllocatedHandle(targetSlot, targetGen) {
+                            return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid STYLE_TABLE target handle"))
+                        }
+                        if argA != 0 && argA != WeltProtocolConstants.styleIdClear && argA > WeltProtocolConstants.maxStyleId {
+                            return .failure(WeltProtocolError(code: "UNKNOWN_STYLE_ID", rowIndex: i, reason: "Invalid baseStyleId"))
+                        }
+                        if argB != 0 && argB != 1 {
+                            return .failure(WeltProtocolError(code: "INVALID_FLAGS", rowIndex: i, reason: "Invalid node style mode"))
+                        }
+                        ops.append(.setNodeStyle(slot: targetSlot, gen: targetGen, baseStyleId: argA, patch: argB == 1, records: records))
+                    }
+                }
+            case 8: // EVENT_REG
+                if pLen != 0 {
+                    return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "EVENT_REG cannot have payload"))
+                }
+                if !isValidAllocatedHandle(targetSlot, targetGen) {
+                    return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid EVENT_REG handle"))
+                }
+                if (argA & ~WeltProtocolConstants.validEventMaskLo) != 0 || argB != 0 || argC != 0 {
+                    return .failure(WeltProtocolError(code: "INVALID_EVENT_MASK", rowIndex: i, reason: "Invalid event mask"))
+                }
+                ops.append(.eventReg(slot: targetSlot, gen: targetGen, eventMaskLo: argA, eventMaskHi: argB))
+            default:
+                return .failure(WeltProtocolError(code: "UNKNOWN_OPCODE", rowIndex: i, reason: "Unknown opcode \(opcode)"))
             }
-        case 8: // EVENT_REG
-            if pLen != 0 {
-                return .failure(WeltProtocolError(code: "PAYLOAD_OUT_OF_BOUNDS", rowIndex: i, reason: "EVENT_REG cannot have payload"))
-            }
-            if !isValidAllocatedHandle(targetSlot, targetGen) {
-                return .failure(WeltProtocolError(code: "INVALID_HANDLE", rowIndex: i, reason: "Invalid EVENT_REG handle"))
-            }
-            if (argA & ~WeltProtocolConstants.validEventMaskLo) != 0 || argB != 0 || argC != 0 {
-                return .failure(WeltProtocolError(code: "INVALID_EVENT_MASK", rowIndex: i, reason: "Invalid event mask"))
-            }
-            ops.append(.eventReg(slot: targetSlot, gen: targetGen, eventMaskLo: argA, eventMaskHi: argB))
-        default:
-            return .failure(WeltProtocolError(code: "UNKNOWN_OPCODE", rowIndex: i, reason: "Unknown opcode \(opcode)"))
         }
-    }
 
-    let header = WeltCommitHeader(
-        magic: magic,
-        version: version,
-        commitSeq: commitSeq,
-        flags: flags,
-        rowCount: rowCount,
-        rowStride: rowStride,
-        payloadOffset: payloadOffset,
-        payloadLength: payloadLength
-    )
-    return .success(WeltDecodedCommit(header: header, ops: ops))
+        let header = WeltCommitHeader(
+            magic: magic,
+            version: version,
+            commitSeq: commitSeq,
+            flags: flags,
+            rowCount: rowCount,
+            rowStride: rowStride,
+            payloadOffset: payloadOffset,
+            payloadLength: payloadLength
+        )
+        return .success(WeltDecodedCommit(header: header, ops: ops))
+    }
+}
+
+public enum WeltPropFlag {
+    public static let motionOrGesture: UInt8 = 1 << 0
+    public static let glassEffect: UInt8 = 1 << 1
+    public static let extraAccessibility: UInt8 = 1 << 2
+    public static let testID: UInt8 = 1 << 3
 }
 
 public final class WeltLiveNode {
@@ -637,6 +621,7 @@ public final class WeltLiveNode {
     public var styleId: UInt32
     public var inlineStyles: [UInt16: WeltStyleRecord] = [:]
     public var props: [String: WeltPropValue]
+    public var propFlags: UInt8 = 0
     public var text: String = ""
     public var selectable: Bool = false
     public var eventMaskLo: UInt32 = 0
@@ -646,7 +631,40 @@ public final class WeltLiveNode {
         self.gen = gen
         self.kind = kind
         self.styleId = styleId
-        self.props = props.filter { $0.value != .null }
+        if props.isEmpty {
+            self.props = [:]
+        } else {
+            var clean: [String: WeltPropValue] = [:]
+            clean.reserveCapacity(props.count)
+            for (k, v) in props where v != .null {
+                clean[k] = v
+            }
+            self.props = clean
+            self.recomputePropFlags()
+        }
+    }
+
+    public func recomputePropFlags() {
+        var f: UInt8 = 0
+        for k in props.keys {
+            switch k {
+            case "testID":
+                f |= WeltPropFlag.testID
+            case "glassEffect":
+                f |= WeltPropFlag.glassEffect
+            case "enter", "exit", "layoutTransition", "motion", "sharedElementId",
+                 "scrollLink", "gestureLink", "draggable", "droppable", "cwhtTableId",
+                 "dragPayload", "longPressMinDuration":
+                f |= WeltPropFlag.motionOrGesture
+            case "accessibilityLabel", "accessibilityHint", "accessibilityValue",
+                 "accessibilityHidden", "accessibilityRole", "role",
+                 "selected", "disabled", "accessibilityActions":
+                f |= WeltPropFlag.extraAccessibility
+            default:
+                break
+            }
+        }
+        propFlags = f
     }
 }
 
@@ -690,33 +708,52 @@ public final class WeltProtocolState {
 
         var stagedRoot = isReset ? [] : rootChildren
         var stagedNodes: [UInt32: StagedNode] = [:]
-        var stagedRetired = isReset ? [:] : retiredGen
+        var stagedDeleted = Set<UInt32>()
+        var stagedRetired: [UInt32: UInt32] = [:]
         var stagedStyleIds = isReset ? Set<UInt32>() : Set(styleTable.keys)
+        stagedNodes.reserveCapacity(min(commit.ops.count, 4096))
 
-        if !isReset {
-            stagedNodes.reserveCapacity(nodes.count)
-            for (slot, n) in nodes {
-                stagedNodes[slot] = StagedNode(
-                    slot: n.slot,
-                    gen: n.gen,
-                    kind: n.kind,
-                    parentSlot: n.parentSlot,
-                    children: n.children,
-                    styleId: n.styleId
-                )
-            }
+        @inline(__always)
+        func fetchStaged(_ slot: UInt32) -> StagedNode? {
+            if let s = stagedNodes[slot] { return s }
+            if isReset || stagedDeleted.contains(slot) { return nil }
+            guard let live = nodes[slot] else { return nil }
+            let copy = StagedNode(
+                slot: live.slot,
+                gen: live.gen,
+                kind: live.kind,
+                parentSlot: live.parentSlot,
+                children: live.children,
+                styleId: live.styleId
+            )
+            stagedNodes[slot] = copy
+            return copy
         }
 
+        @inline(__always)
+        func currentRetiredGen(_ slot: UInt32) -> UInt32 {
+            if let r = stagedRetired[slot] { return r }
+            return isReset ? 0 : (retiredGen[slot] ?? 0)
+        }
+
+        @inline(__always)
         func isLive(_ slot: UInt32, _ gen: UInt32) -> Bool {
-            guard let n = stagedNodes[slot] else { return false }
-            return n.gen == gen
+            if let s = stagedNodes[slot] { return s.gen == gen }
+            if isReset || stagedDeleted.contains(slot) { return false }
+            return nodes[slot]?.gen == gen
         }
 
         func wouldCreateCycle(childSlot: UInt32, parentSlot: UInt32) -> Bool {
             var cur: UInt32? = parentSlot
             while let c = cur, c != 0 {
                 if c == childSlot { return true }
-                cur = stagedNodes[c]?.parentSlot
+                if let s = stagedNodes[c] {
+                    cur = s.parentSlot
+                } else if isReset || stagedDeleted.contains(c) {
+                    cur = nil
+                } else {
+                    cur = nodes[c]?.parentSlot
+                }
             }
             return false
         }
@@ -724,33 +761,36 @@ public final class WeltProtocolState {
         func destroySubtree(_ rootSlot: UInt32) {
             var stack: [UInt32] = [rootSlot]
             while let cur = stack.popLast() {
-                guard let node = stagedNodes.removeValue(forKey: cur) else { continue }
+                guard let node = fetchStaged(cur) else { continue }
+                stagedNodes.removeValue(forKey: cur)
+                stagedDeleted.insert(cur)
                 stack.append(contentsOf: node.children)
-                let prev = stagedRetired[cur] ?? 0
+                let prev = currentRetiredGen(cur)
                 if node.gen > prev {
                     stagedRetired[cur] = node.gen
                 }
             }
         }
 
-        // Phase 1: Whole-commit validation on staging overlay
+        // Phase 1: Whole-commit validation on lazy copy-on-write staging overlay
         for (i, op) in commit.ops.enumerated() {
             switch op {
             case .create(let slot, let gen, let kind, let styleId, _):
-                if stagedNodes[slot] != nil {
+                if fetchStaged(slot) != nil {
                     return .failure(WeltProtocolError(code: "SLOT_ALREADY_ALIVE", rowIndex: i, reason: "Slot \(slot) already alive"))
                 }
-                let prevGen = stagedRetired[slot] ?? 0
+                let prevGen = currentRetiredGen(slot)
                 if gen <= prevGen {
                     return .failure(WeltProtocolError(code: "NON_MONOTONIC_GEN", rowIndex: i, reason: "Slot \(slot) gen \(gen) <= \(prevGen)"))
                 }
                 if styleId != 0 && !stagedStyleIds.contains(styleId) {
                     return .failure(WeltProtocolError(code: "UNKNOWN_STYLE_ID", rowIndex: i, reason: "Unknown styleId \(styleId)"))
                 }
+                stagedDeleted.remove(slot)
                 stagedNodes[slot] = StagedNode(slot: slot, gen: gen, kind: kind, parentSlot: nil, children: [], styleId: styleId)
 
             case .updateProps(let slot, let gen, let styleIdAction, _):
-                guard var n = stagedNodes[slot], n.gen == gen else {
+                guard var n = fetchStaged(slot), n.gen == gen else {
                     return .failure(WeltProtocolError(code: "STALE_HANDLE", rowIndex: i, reason: "Stale handle on UPDATE_PROPS"))
                 }
                 if styleIdAction != 0 && styleIdAction != WeltProtocolConstants.styleIdClear && !stagedStyleIds.contains(styleIdAction) {
@@ -764,7 +804,7 @@ public final class WeltProtocolState {
                 stagedNodes[slot] = n
 
             case .insert(let slot, let gen, let parentSlot, let parentGen, let index):
-                guard var child = stagedNodes[slot], child.gen == gen else {
+                guard var child = fetchStaged(slot), child.gen == gen else {
                     return .failure(WeltProtocolError(code: "STALE_HANDLE", rowIndex: i, reason: "Stale child on INSERT"))
                 }
                 if child.parentSlot != nil {
@@ -778,31 +818,39 @@ public final class WeltProtocolState {
                     return .failure(WeltProtocolError(code: "CYCLE_DETECTED", rowIndex: i, reason: "INSERT creates cycle"))
                 }
                 if parentSlot == 0 {
-                    let idx = index == WeltProtocolConstants.indexAppend ? stagedRoot.count : Int(index)
-                    if idx > stagedRoot.count {
-                        return .failure(WeltProtocolError(code: "INDEX_OUT_OF_BOUNDS", rowIndex: i, reason: "INSERT index OOB"))
+                    if index == WeltProtocolConstants.indexAppend {
+                        stagedRoot.append(slot)
+                    } else {
+                        let idx = Int(index)
+                        if idx > stagedRoot.count {
+                            return .failure(WeltProtocolError(code: "INDEX_OUT_OF_BOUNDS", rowIndex: i, reason: "INSERT index OOB"))
+                        }
+                        stagedRoot.insert(slot, at: idx)
                     }
-                    stagedRoot.insert(slot, at: idx)
                 } else {
-                    var parent = stagedNodes[parentSlot]!
-                    let idx = index == WeltProtocolConstants.indexAppend ? parent.children.count : Int(index)
-                    if idx > parent.children.count {
-                        return .failure(WeltProtocolError(code: "INDEX_OUT_OF_BOUNDS", rowIndex: i, reason: "INSERT index OOB"))
+                    var parent = fetchStaged(parentSlot)!
+                    if index == WeltProtocolConstants.indexAppend {
+                        parent.children.append(slot)
+                    } else {
+                        let idx = Int(index)
+                        if idx > parent.children.count {
+                            return .failure(WeltProtocolError(code: "INDEX_OUT_OF_BOUNDS", rowIndex: i, reason: "INSERT index OOB"))
+                        }
+                        parent.children.insert(slot, at: idx)
                     }
-                    parent.children.insert(slot, at: idx)
                     stagedNodes[parentSlot] = parent
                 }
                 child.parentSlot = parentSlot
                 stagedNodes[slot] = child
 
             case .remove(let slot, let gen, let destroy):
-                guard var node = stagedNodes[slot], node.gen == gen else {
+                guard var node = fetchStaged(slot), node.gen == gen else {
                     return .failure(WeltProtocolError(code: "STALE_HANDLE", rowIndex: i, reason: "Stale handle on REMOVE"))
                 }
                 if let pSlot = node.parentSlot {
                     if pSlot == 0 {
                         stagedRoot.removeAll { $0 == slot }
-                    } else if var p = stagedNodes[pSlot] {
+                    } else if var p = fetchStaged(pSlot) {
                         p.children.removeAll { $0 == slot }
                         stagedNodes[pSlot] = p
                     }
@@ -814,7 +862,7 @@ public final class WeltProtocolState {
                 }
 
             case .move(let slot, let gen, let parentSlot, let parentGen, let newIndex):
-                guard var child = stagedNodes[slot], child.gen == gen else {
+                guard var child = fetchStaged(slot), child.gen == gen else {
                     return .failure(WeltProtocolError(code: "STALE_HANDLE", rowIndex: i, reason: "Stale child on MOVE"))
                 }
                 let parentValid = isRootHandle(parentSlot, parentGen) || isLive(parentSlot, parentGen)
@@ -827,24 +875,32 @@ public final class WeltProtocolState {
                 if let oldP = child.parentSlot {
                     if oldP == 0 {
                         stagedRoot.removeAll { $0 == slot }
-                    } else if var p = stagedNodes[oldP] {
+                    } else if var p = fetchStaged(oldP) {
                         p.children.removeAll { $0 == slot }
                         stagedNodes[oldP] = p
                     }
                 }
                 if parentSlot == 0 {
-                    let idx = newIndex == WeltProtocolConstants.indexAppend ? stagedRoot.count : Int(newIndex)
-                    if idx > stagedRoot.count {
-                        return .failure(WeltProtocolError(code: "INDEX_OUT_OF_BOUNDS", rowIndex: i, reason: "MOVE index OOB"))
+                    if newIndex == WeltProtocolConstants.indexAppend {
+                        stagedRoot.append(slot)
+                    } else {
+                        let idx = Int(newIndex)
+                        if idx > stagedRoot.count {
+                            return .failure(WeltProtocolError(code: "INDEX_OUT_OF_BOUNDS", rowIndex: i, reason: "MOVE index OOB"))
+                        }
+                        stagedRoot.insert(slot, at: idx)
                     }
-                    stagedRoot.insert(slot, at: idx)
                 } else {
-                    var parent = stagedNodes[parentSlot]!
-                    let idx = newIndex == WeltProtocolConstants.indexAppend ? parent.children.count : Int(newIndex)
-                    if idx > parent.children.count {
-                        return .failure(WeltProtocolError(code: "INDEX_OUT_OF_BOUNDS", rowIndex: i, reason: "MOVE index OOB"))
+                    var parent = fetchStaged(parentSlot)!
+                    if newIndex == WeltProtocolConstants.indexAppend {
+                        parent.children.append(slot)
+                    } else {
+                        let idx = Int(newIndex)
+                        if idx > parent.children.count {
+                            return .failure(WeltProtocolError(code: "INDEX_OUT_OF_BOUNDS", rowIndex: i, reason: "MOVE index OOB"))
+                        }
+                        parent.children.insert(slot, at: idx)
                     }
-                    parent.children.insert(slot, at: idx)
                     stagedNodes[parentSlot] = parent
                 }
                 child.parentSlot = parentSlot
@@ -859,7 +915,7 @@ public final class WeltProtocolState {
                 stagedStyleIds.insert(styleId)
 
             case .setNodeStyle(let slot, let gen, let baseStyleId, _, _):
-                guard var n = stagedNodes[slot], n.gen == gen else {
+                guard var n = fetchStaged(slot), n.gen == gen else {
                     return .failure(WeltProtocolError(code: "STALE_HANDLE", rowIndex: i, reason: "Stale handle on STYLE_TABLE"))
                 }
                 if baseStyleId != 0 && baseStyleId != WeltProtocolConstants.styleIdClear && !stagedStyleIds.contains(baseStyleId) {
@@ -881,10 +937,11 @@ public final class WeltProtocolState {
 
         // Phase 2: Apply atomically to live state
         if isReset {
-            rootChildren.removeAll()
-            nodes.removeAll()
-            retiredGen.removeAll()
-            styleTable.removeAll()
+            rootChildren.removeAll(keepingCapacity: true)
+            nodes.removeAll(keepingCapacity: true)
+            retiredGen.removeAll(keepingCapacity: true)
+            styleTable.removeAll(keepingCapacity: true)
+            nodes.reserveCapacity(min(commit.ops.count, 4096))
         }
         lastCommitSeq = commit.header.commitSeq
 
@@ -907,16 +964,25 @@ public final class WeltProtocolState {
                         n.props[k] = v
                     }
                 }
+                if !props.isEmpty {
+                    n.recomputePropFlags()
+                }
 
             case .insert(let slot, _, let parentSlot, _, let index):
                 let child = nodes[slot]!
                 if parentSlot == 0 {
-                    let idx = index == WeltProtocolConstants.indexAppend ? rootChildren.count : Int(index)
-                    rootChildren.insert(slot, at: idx)
+                    if index == WeltProtocolConstants.indexAppend {
+                        rootChildren.append(slot)
+                    } else {
+                        rootChildren.insert(slot, at: Int(index))
+                    }
                 } else {
                     let parent = nodes[parentSlot]!
-                    let idx = index == WeltProtocolConstants.indexAppend ? parent.children.count : Int(index)
-                    parent.children.insert(slot, at: idx)
+                    if index == WeltProtocolConstants.indexAppend {
+                        parent.children.append(slot)
+                    } else {
+                        parent.children.insert(slot, at: Int(index))
+                    }
                 }
                 child.parentSlot = parentSlot
 

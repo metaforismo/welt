@@ -133,34 +133,47 @@ public final class WeltContainerView: UIView, WeltNodeView {
     }
 }
 
-// MARK: - Text (nested attributed + selectable)
+// MARK: - Text (nested attributed + selectable; single UILabel directly, lazy UITextView when selectable)
 
-public final class WeltTextView: UIView, WeltNodeView {
+public final class WeltTextView: UILabel, WeltNodeView {
     public var weltSlot: UInt32 = 0
     public var weltGen: UInt32 = 0
     public var weltEmit: WeltEventEmitter?
 
-    private let label = UILabel()
     private var selectableView: UITextView?
     private var isSelectableMode = false
     private var tapRecognizer: UITapGestureRecognizer?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        label.numberOfLines = 0
-        label.lineBreakMode = .byTruncatingTail
-        label.backgroundColor = .clear
-        addSubview(label)
+        numberOfLines = 0
+        lineBreakMode = .byTruncatingTail
+        backgroundColor = .clear
+        isAccessibilityElement = true
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    public func updatePlain(text: String, font: UIFont, color: UIColor, numberOfLines: Int, alignment: NSTextAlignment) {
+        if isSelectableMode {
+            isSelectableMode = false
+            selectableView?.isHidden = true
+        }
+        if self.font != font { self.font = font }
+        if self.textColor != color { self.textColor = color }
+        if self.textAlignment != alignment { self.textAlignment = alignment }
+        if self.numberOfLines != numberOfLines { self.numberOfLines = numberOfLines }
+        if self.text != text { self.text = text }
+    }
+
     public func update(attributedText: NSAttributedString, selectable: Bool, numberOfLines: Int, alignment: NSTextAlignment) {
         if selectable != isSelectableMode {
             isSelectableMode = selectable
             if selectable {
-                label.isHidden = true
+                self.attributedText = nil
+                self.text = nil
+                isUserInteractionEnabled = true
                 let tv = selectableView ?? {
                     let v = UITextView()
                     v.isEditable = false
@@ -173,10 +186,10 @@ public final class WeltTextView: UIView, WeltNodeView {
                     return v
                 }()
                 tv.isHidden = false
+                tv.frame = bounds
                 selectableView = tv
             } else {
                 selectableView?.isHidden = true
-                label.isHidden = false
             }
         }
 
@@ -185,13 +198,12 @@ public final class WeltTextView: UIView, WeltNodeView {
             tv.textAlignment = alignment
             tv.textContainer.maximumNumberOfLines = numberOfLines
             tv.textContainer.lineBreakMode = numberOfLines > 0 ? .byTruncatingTail : .byWordWrapping
+            accessibilityLabel = attributedText.string
         } else {
-            label.attributedText = attributedText
-            label.textAlignment = alignment
-            label.numberOfLines = numberOfLines
+            self.attributedText = attributedText
+            self.textAlignment = alignment
+            self.numberOfLines = numberOfLines
         }
-        accessibilityLabel = attributedText.string
-        isAccessibilityElement = true
     }
 
     public func configureEvents(mask: UInt32) {
@@ -213,8 +225,9 @@ public final class WeltTextView: UIView, WeltNodeView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        label.frame = bounds
-        selectableView?.frame = bounds
+        if let tv = selectableView, !tv.isHidden {
+            tv.frame = bounds
+        }
     }
 }
 

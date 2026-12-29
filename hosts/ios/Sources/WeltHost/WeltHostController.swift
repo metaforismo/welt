@@ -236,9 +236,13 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
     // MARK: - WeltJSEngineDelegate
 
     public func jsEngine(_ engine: WeltJSEngine, didReceiveCommit data: Data) -> (code: String, rowIndex: Int, reason: String)? {
-        // Validate structurally before hopping to main thread so refusals return synchronously to JS
-        let decoded = decodeWeltCommit(data)
-        if case .failure(let err) = decoded {
+        // Validate & decode ONCE on the JS thread so main thread skips redundant binary decoding
+        let tDecode0 = CACurrentMediaTime()
+        let decodedResult = decodeWeltCommit(data)
+        let decodeMs = (CACurrentMediaTime() - tDecode0) * 1000.0
+        let decodedCommit: WeltDecodedCommit
+        switch decodedResult {
+        case .failure(let err):
             DispatchQueue.main.async {
                 self.presentDevError(WeltJSError(
                     message: "Commit refused (\(err.code) at row \(err.rowIndex)): \(err.reason)",
@@ -249,13 +253,15 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
                 ))
             }
             return (err.code, err.rowIndex, err.reason)
+        case .success(let commit):
+            decodedCommit = commit
         }
 
         // Apply on the main thread synchronously to preserve atomic error reporting
         var applyErr: WeltProtocolError?
         let work = {
             let t0 = CACurrentMediaTime()
-            applyErr = self.viewTree.applyCommit(data)
+            applyErr = self.viewTree.applyDecodedCommit(decodedCommit, decodeMs: decodeMs)
             self.lastCommitApplyMs = (CACurrentMediaTime() - t0) * 1000.0
             self.commitCount += 1
 
@@ -367,6 +373,14 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
                     "currentPhysFootprintBytes": mem.physFootprintBytes,
                     "currentResidentBytes": mem.residentBytes,
                     "lastCommitApplyMs": self.lastCommitApplyMs,
+                    "lastCommitBreakdown": [
+                        "decodeMs": self.viewTree.lastTiming.decodeMs,
+                        "stateApplyMs": self.viewTree.lastTiming.stateApplyMs,
+                        "reconcileViewsMs": self.viewTree.lastTiming.reconcileViewsMs,
+                        "syncHierarchyMs": self.viewTree.lastTiming.syncHierarchyMs,
+                        "layoutMs": self.viewTree.lastTiming.layoutMs,
+                        "totalMs": self.viewTree.lastTiming.totalMs,
+                    ],
                     "windowWidth": Double(self.view.bounds.width),
                     "windowHeight": Double(self.view.bounds.height),
                     "safeTop": Double(self.view.safeAreaInsets.top),

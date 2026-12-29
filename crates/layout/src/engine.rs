@@ -454,6 +454,12 @@ impl WeltLayoutTree {
 
         // Leaf node with measure callback
         if has_measure && children.is_empty() {
+            if let (Some(w), Some(h)) = (border_w, border_h) {
+                if perform_layout {
+                    self.nodes[node_id as usize].content_size = WeltSize { width: w, height: h };
+                }
+                return WeltSize { width: w, height: h };
+            }
             let (cw, w_mode) = if let Some(w) = border_w {
                 ((w - pb_h).max(0.0), MEASURE_DEFINITE)
             } else if eff_mode == 1 {
@@ -874,6 +880,9 @@ impl WeltLayoutTree {
             cross_can_stretch: bool,
             cross_definite: bool,
             main_definite: bool,
+            lazy_auto_min: bool,
+            definite_cross_val: Option<f32>,
+            spec_main_val: Option<f32>,
         }
 
         let mut items: Vec<FlexItem> = Vec::with_capacity(in_flow.len());
@@ -945,6 +954,7 @@ impl WeltLayoutTree {
 
             // Determine flex base size (§9.2.3)
             let basis_resolved = resolve_box_dim(cs.flex_basis, def_inner_main, cs.box_sizing, c_pb_main);
+            let mut computed_mode6_main: Option<f32> = None;
             let flex_base = if let Some(b) = basis_resolved {
                 b
             } else if cs.flex_basis.is_auto() && spec_main.is_some() {
@@ -969,29 +979,53 @@ impl WeltLayoutTree {
                 let measured = self.layout_node(
                     cid, kw, kh, dw, dh, def_inner_w, def_inner_h, false, child_mode, measurer, cache, depth + 1,
                 );
-                if is_row { measured.width } else { measured.height }
+                let m = if is_row { measured.width } else { measured.height };
+                if !is_row {
+                    computed_mode6_main = Some(m);
+                }
+                m
             };
 
             let flex_base = flex_base.max(c_pb_main);
             let inner_flex_base = (flex_base - c_pb_main).max(0.0);
 
-            // Automatic minimum main size (§4.5): content_size_suggestion ignores item's own main width/height
+            // Automatic minimum main size (§4.5): content_size_suggestion ignores item's own main width/height.
+            // Defer computing auto min-main when `spec_main <= flex_base` and `aspect_ratio == 0`: since
+            // `auto_min <= spec_main <= flex_base`, `hyp_main` is unaffected and `min_main` is only needed
+            // if Step 3 actually shrinks this item.
+            let mut lazy_auto_min = false;
             let resolved_min_main = if !spec_min_main_dim.is_auto() {
                 spec_min_main_val.max(c_pb_main)
             } else if cs.overflow != OVERFLOW_VISIBLE {
                 c_pb_main
+            } else if cs.aspect_ratio == 0.0 && spec_main.map_or(false, |sm| flex_base >= sm - EPS) {
+                lazy_auto_min = true;
+                c_pb_main
             } else {
-                let measure_cross = resolve_measure_cross(self, cache, measurer);
-                let (kw, kh, dw, dh) = if is_row {
-                    (None, measure_cross, false, measure_cross.is_some())
+                let content_sugg = if let Some(m6) = computed_mode6_main {
+                    let is_leaf = self.nodes[cid as usize].children.is_empty();
+                    if !is_row && cs.max_height.is_auto() && (is_leaf || cs.height.unit != UNIT_PX) {
+                        m6
+                    } else {
+                        let measure_cross = resolve_measure_cross(self, cache, measurer);
+                        let (kw, kh, dw, dh) = (measure_cross, None, measure_cross.is_some(), false);
+                        self.layout_node(
+                            cid, kw, kh, dw, dh, def_inner_w, def_inner_h, false, 4, measurer, cache, depth + 1,
+                        ).height
+                    }
                 } else {
-                    (measure_cross, None, measure_cross.is_some(), false)
+                    let measure_cross = resolve_measure_cross(self, cache, measurer);
+                    let (kw, kh, dw, dh) = if is_row {
+                        (None, measure_cross, false, measure_cross.is_some())
+                    } else {
+                        (measure_cross, None, measure_cross.is_some(), false)
+                    };
+                    let content_min_mode = if is_row { 3 } else { 4 }; // content_min_w / content_min_h
+                    let min_content_sz = self.layout_node(
+                        cid, kw, kh, dw, dh, def_inner_w, def_inner_h, false, content_min_mode, measurer, cache, depth + 1,
+                    );
+                    if is_row { min_content_sz.width } else { min_content_sz.height }
                 };
-                let content_min_mode = if is_row { 3 } else { 4 }; // content_min_w / content_min_h
-                let min_content_sz = self.layout_node(
-                    cid, kw, kh, dw, dh, def_inner_w, def_inner_h, false, content_min_mode, measurer, cache, depth + 1,
-                );
-                let content_sugg = if is_row { min_content_sz.width } else { min_content_sz.height };
                 let mut auto_min = content_sugg;
                 if cs.aspect_ratio > 0.0 {
                     if let Some(dc) = definite_cross {
@@ -1044,6 +1078,9 @@ impl WeltLayoutTree {
                 cross_can_stretch: cross_dim.is_auto(),
                 cross_definite: definite_cross.is_some(),
                 main_definite: is_row || def_inner_main.is_some() || basis_resolved.is_some() || (cs.flex_basis.is_auto() && spec_main.is_some()),
+                lazy_auto_min,
+                definite_cross_val: definite_cross,
+                spec_main_val: spec_main,
             });
         }
 
@@ -1122,6 +1159,46 @@ impl WeltLayoutTree {
             if let Some(avail_main) = resolved_container_inner_main {
                 let sum_outer_hyp: f32 = slice.iter().map(|it| it.outer_hyp_main).sum::<f32>() + gaps;
                 let using_grow = sum_outer_hyp <= avail_main + EPS;
+
+                // Materialize deferred automatic minimum main size ONLY for items that will actually shrink
+                if !using_grow {
+                    for it in slice.iter_mut() {
+                        if it.lazy_auto_min && it.style.flex_shrink > 0.0 {
+                            it.lazy_auto_min = false;
+                            let c_pb_main = if is_row { it.edges.pb_h() } else { it.edges.pb_v() };
+                            let measure_cross = if let Some(dc) = it.definite_cross_val {
+                                Some(dc)
+                            } else if !is_row {
+                                def_inner_w.map(|iw| {
+                                    let avail = (iw - it.margin.l - it.margin.r).max(0.0);
+                                    let min_c = self.layout_node(
+                                        it.id, None, None, false, false, def_inner_w, None, false, 7, measurer, cache, depth + 1,
+                                    ).width;
+                                    let max_c = self.layout_node(
+                                        it.id, None, None, false, false, def_inner_w, None, false, 8, measurer, cache, depth + 1,
+                                    ).width;
+                                    clamp_size(min_c.max(max_c.min(avail)), it.min_cross, it.max_cross)
+                                })
+                            } else {
+                                None
+                            };
+                            let (kw, kh, dw, dh) = if is_row {
+                                (None, measure_cross, false, measure_cross.is_some())
+                            } else {
+                                (measure_cross, None, measure_cross.is_some(), false)
+                            };
+                            let content_min_mode = if is_row { 3 } else { 4 };
+                            let min_sz = self.layout_node(
+                                it.id, kw, kh, dw, dh, def_inner_w, def_inner_h, false, content_min_mode, measurer, cache, depth + 1,
+                            );
+                            let mut auto_min = if is_row { min_sz.width } else { min_sz.height };
+                            if let Some(sm) = it.spec_main_val {
+                                auto_min = auto_min.min(sm);
+                            }
+                            it.min_main = clamp_size(auto_min, c_pb_main, it.max_main);
+                        }
+                    }
+                }
 
                 for it in slice.iter_mut() {
                     let factor = if using_grow { it.style.flex_grow } else { it.style.flex_shrink };
@@ -1265,8 +1342,18 @@ impl WeltLayoutTree {
         });
 
         // Step 4: Determine hypothetical cross size of each item (§9.4)
+        // Skip items whose cross size will be unconditionally overwritten by single-line stretch
+        // when the container's cross size is already definite.
+        let single_definite_cross = lines.len() == 1 && !is_wrap && box_inner_cross.is_some();
         for it in &mut items {
             if it.cross_needs_measure {
+                if single_definite_cross {
+                    let align = it.style.effective_align_self(style.align_items);
+                    let cross_auto_margin = if is_row { it.margin.t_auto || it.margin.b_auto } else { it.margin.l_auto || it.margin.r_auto };
+                    if align == ALIGN_STRETCH && it.cross_can_stretch && !cross_auto_margin {
+                        continue;
+                    }
+                }
                 let c_pb_h = it.edges.pb_h();
                 let c_pb_v = it.edges.pb_v();
                 let intrinsic_col_aspect_h = if !is_row && it.style.aspect_ratio > 0.0 && !perform_layout && (sizing_mode == 1 || sizing_mode == 2) {

@@ -527,6 +527,7 @@ public final class WeltNativeMotionController: NSObject {
 
     public private(set) var renderedFrameCount: Int = 0
     public var onTickHook: ((CFTimeInterval) -> Void)?
+    public var hasRegisteredNodes: Bool { !states.isEmpty }
 
     public override init() {
         super.init()

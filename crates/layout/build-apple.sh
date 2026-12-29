@@ -15,7 +15,7 @@ cd "$SCRIPT_DIR"
 cargo build -j 3 --release --target aarch64-apple-ios
 cargo build -j 3 --release --target aarch64-apple-ios-sim
 cargo build -j 3 --release --target aarch64-apple-darwin
-RUSTUP_TOOLCHAIN=nightly cargo +nightly build -j 3 --release -Z build-std=std,panic_abort --target aarch64-apple-ios-macabi
+cargo build -j 3 --release --target aarch64-apple-ios-macabi
 cargo build -j 3 --release --target wasm32-unknown-unknown
 
 mkdir -p "$(dirname "$WASM_OUT")"

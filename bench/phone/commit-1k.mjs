@@ -137,6 +137,7 @@ if (!process.env.WELT_SKIP_IOS) {
     iosBench = {
       evalResult: resp.data && resp.data.result ? JSON.parse(resp.data.result) : resp.data,
       swiftApplyAndLayoutMs: Number((healthAfter.data?.lastCommitApplyMs ?? 0).toFixed(2)),
+      breakdown: healthAfter.data?.lastCommitBreakdown ?? null,
       nodeCount: healthAfter.data?.nodeCount ?? 0,
     };
     spawnSync("xcrun", ["simctl", "terminate", sim.udid, "dev.welt.app"], { stdio: "ignore" });

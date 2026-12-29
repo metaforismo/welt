@@ -15,6 +15,15 @@ public struct WeltEnvironmentTraits {
     public var keyboardHeight: CGFloat = 0
 }
 
+public struct WeltCommitTiming: Sendable {
+    public var decodeMs: Double = 0
+    public var stateApplyMs: Double = 0
+    public var reconcileViewsMs: Double = 0
+    public var syncHierarchyMs: Double = 0
+    public var layoutMs: Double = 0
+    public var totalMs: Double = 0
+}
+
 public struct WeltFrameEntry: Encodable {
     public let slot: UInt32
     public let kind: String
@@ -36,6 +45,7 @@ public final class WeltViewTree {
     public var traits = WeltEnvironmentTraits()
     public private(set) var cwhtBundle: WeltCwhtBundle?
     public private(set) var rootThemeId: UInt16 = 0
+    public private(set) var lastTiming = WeltCommitTiming()
 
     public weak var rootContainerView: UIView?
     public weak var hostViewController: UIViewController?
@@ -121,6 +131,9 @@ public final class WeltViewTree {
     }
 
     private func resolvedStyleMap(for node: WeltLiveNode, containerWidth: Double? = nil) -> (records: [UInt16: WeltStyleRecord], cwhtEval: WeltCwhtEvalResult?) {
+        if cwhtBundle == nil && node.styleId == 0 {
+            return (node.inlineStyles, nil)
+        }
         let cwhtId = UInt16(clamping: max(0, intProp(node, "cwhtTableId") ?? Int(node.styleId)))
         if let bundle = cwhtBundle, cwhtId > 0, bundle.tables[cwhtId] != nil {
             var stateBits = nodeStateBits[node.slot] ?? 0
@@ -151,12 +164,35 @@ public final class WeltViewTree {
     }
 
     public func applyCommit(_ data: Data) -> WeltProtocolError? {
-        switch state.applyBuffer(data) {
+        let t0 = CACurrentMediaTime()
+        switch decodeWeltCommit(data) {
         case .failure(let err):
             return err
         case .success(let commit):
-            reconcileUIKit(after: commit)
+            let decodeMs = (CACurrentMediaTime() - t0) * 1000.0
+            return applyDecodedCommit(commit, decodeMs: decodeMs)
+        }
+    }
+
+    public func applyDecodedCommit(_ commit: WeltDecodedCommit, decodeMs: Double = 0) -> WeltProtocolError? {
+        let tStart = CACurrentMediaTime()
+        switch state.applyDecoded(commit) {
+        case .failure(let err):
+            return err
+        case .success(let applied):
+            let t1 = CACurrentMediaTime()
+            let (reconcileMs, hierarchyMs) = reconcileUIKit(after: applied)
+            let t2 = CACurrentMediaTime()
             layoutNow()
+            let t3 = CACurrentMediaTime()
+            lastTiming = WeltCommitTiming(
+                decodeMs: decodeMs,
+                stateApplyMs: (t1 - tStart) * 1000.0,
+                reconcileViewsMs: reconcileMs,
+                syncHierarchyMs: hierarchyMs,
+                layoutMs: (t3 - t2) * 1000.0,
+                totalMs: decodeMs + (t3 - tStart) * 1000.0
+            )
             return nil
         }
     }
@@ -283,81 +319,193 @@ public final class WeltViewTree {
 
     // MARK: - Reconciliation
 
-    private func reconcileUIKit(after commit: WeltDecodedCommit) {
+    private func reconcileUIKit(after commit: WeltDecodedCommit) -> (reconcileMs: Double, hierarchyMs: Double) {
+        let t0 = CACurrentMediaTime()
         let isReset = (commit.header.flags & WeltProtocolConstants.flagReset) != 0
         if isReset {
             teardownAll()
         }
 
-        // Remove views/controllers for destroyed slots
-        let liveSlots = Set(state.nodes.keys)
-        for slot in Array(views.keys) where !liveSlots.contains(slot) {
-            gestures[slot]?.detach()
-            gestures.removeValue(forKey: slot)
-            nodeStateBits.removeValue(forKey: slot)
-            if let v = views.removeValue(forKey: slot) {
-                if !motion.handleWillRemove(slot: slot, view: v) {
-                    v.removeFromSuperview()
+        // Collect exact dirty sets from commit ops to avoid O(N) full-tree scans on incremental commits.
+        // On a reset commit, we rebuild everything directly and skip per-op Set insertions.
+        var dirtyStyleSlots = Set<UInt32>()
+        var dirtyParentSlots = Set<UInt32>()
+        var removedAny = false
+        var touchedNavOrModal = isReset
+        var definedStyleTable = false
+        if !isReset {
+            dirtyStyleSlots.reserveCapacity(min(commit.ops.count, 4096))
+            for op in commit.ops {
+                switch op {
+                case .create(let slot, _, let kind, _, _):
+                    dirtyStyleSlots.insert(slot)
+                    if kind == .navStack || kind == .navScreen || kind == .tabBar || kind == .tabItem || kind == .sheet || kind == .alert {
+                        touchedNavOrModal = true
+                    }
+                case .updateProps(let slot, _, _, _):
+                    dirtyStyleSlots.insert(slot)
+                    if let k = state.nodes[slot]?.kind,
+                       (k == .navStack || k == .navScreen || k == .tabBar || k == .tabItem || k == .sheet || k == .alert) {
+                        touchedNavOrModal = true
+                    }
+                case .insert(let slot, _, let parentSlot, _, _):
+                    dirtyParentSlots.insert(parentSlot)
+                    if let pKind = state.nodes[parentSlot]?.kind, pKind == .text {
+                        dirtyStyleSlots.insert(parentSlot)
+                    } else if let pKind = state.nodes[parentSlot]?.kind,
+                              (pKind == .navStack || pKind == .tabBar || pKind == .tabItem || pKind == .sheet) {
+                        touchedNavOrModal = true
+                    } else if parentSlot == 0 {
+                        touchedNavOrModal = true
+                    }
+                    if state.nodes[slot]?.kind == .rawText {
+                        dirtyStyleSlots.insert(parentSlot)
+                    }
+                case .remove(_, _, let destroy):
+                    removedAny = true
+                    if destroy { touchedNavOrModal = true }
+                case .move(_, _, let parentSlot, _, _):
+                    dirtyParentSlots.insert(parentSlot)
+                    if parentSlot == 0 { touchedNavOrModal = true }
+                case .text(let slot, _, _, _):
+                    dirtyStyleSlots.insert(slot)
+                    if let p = state.nodes[slot]?.parentSlot, p != 0 {
+                        dirtyStyleSlots.insert(p)
+                    }
+                case .defineStyleTable:
+                    definedStyleTable = true
+                case .setNodeStyle(let slot, _, _, _, _):
+                    dirtyStyleSlots.insert(slot)
+                case .eventReg(let slot, _, _, _):
+                    dirtyStyleSlots.insert(slot)
                 }
             }
         }
-        for slot in Array(navScreens.keys) where !liveSlots.contains(slot) {
-            navScreens.removeValue(forKey: slot)
-        }
-        for slot in Array(navStacks.keys) where !liveSlots.contains(slot) {
-            navStacks[slot]?.willMove(toParent: nil)
-            navStacks[slot]?.view.removeFromSuperview()
-            navStacks[slot]?.removeFromParent()
-            navStacks.removeValue(forKey: slot)
-        }
-        for slot in Array(tabBars.keys) where !liveSlots.contains(slot) {
-            tabBars[slot]?.willMove(toParent: nil)
-            tabBars[slot]?.view.removeFromSuperview()
-            tabBars[slot]?.removeFromParent()
-            tabBars.removeValue(forKey: slot)
-        }
-        for slot in Array(tabWrappers.keys) where !liveSlots.contains(slot) {
-            tabWrappers.removeValue(forKey: slot)
-        }
-        for slot in Array(presentedSheets.keys) where !liveSlots.contains(slot) {
-            presentedSheets[slot]?.dismiss(animated: true)
-            presentedSheets.removeValue(forKey: slot)
-        }
-        for slot in Array(presentedAlerts.keys) where !liveSlots.contains(slot) {
-            presentedAlerts[slot]?.dismiss(animated: true)
-            presentedAlerts.removeValue(forKey: slot)
-        }
 
-        // Create missing UIKit views / controllers
-        for (slot, node) in state.nodes {
-            ensureBackingObject(for: node)
-            if let v = views[slot] {
-                applyStyleAndProps(node: node, view: v)
+        // Remove views/controllers for destroyed slots (skipped entirely on reset or add-only commits)
+        if !isReset && removedAny {
+            let liveSlots = Set(state.nodes.keys)
+            for slot in Array(views.keys) where !liveSlots.contains(slot) {
+                gestures[slot]?.detach()
+                gestures.removeValue(forKey: slot)
+                nodeStateBits.removeValue(forKey: slot)
+                if let v = views.removeValue(forKey: slot) {
+                    if !motion.handleWillRemove(slot: slot, view: v) {
+                        v.removeFromSuperview()
+                    }
+                }
+            }
+            for slot in Array(navScreens.keys) where !liveSlots.contains(slot) { navScreens.removeValue(forKey: slot) }
+            for slot in Array(navStacks.keys) where !liveSlots.contains(slot) {
+                navStacks[slot]?.willMove(toParent: nil)
+                navStacks[slot]?.view.removeFromSuperview()
+                navStacks[slot]?.removeFromParent()
+                navStacks.removeValue(forKey: slot)
+            }
+            for slot in Array(tabBars.keys) where !liveSlots.contains(slot) {
+                tabBars[slot]?.willMove(toParent: nil)
+                tabBars[slot]?.view.removeFromSuperview()
+                tabBars[slot]?.removeFromParent()
+                tabBars.removeValue(forKey: slot)
+            }
+            for slot in Array(tabWrappers.keys) where !liveSlots.contains(slot) { tabWrappers.removeValue(forKey: slot) }
+            for slot in Array(presentedSheets.keys) where !liveSlots.contains(slot) {
+                presentedSheets[slot]?.dismiss(animated: true)
+                presentedSheets.removeValue(forKey: slot)
+            }
+            for slot in Array(presentedAlerts.keys) where !liveSlots.contains(slot) {
+                presentedAlerts[slot]?.dismiss(animated: true)
+                presentedAlerts.removeValue(forKey: slot)
             }
         }
 
-        // Rebuild view hierarchy for plain containers & scrolls
-        for (_, node) in state.nodes {
-            switch node.kind {
-            case .view, .pressable, .scroll, .swiftView, .contextMenu:
-                guard let parentView = containerTargetView(for: node) else { continue }
-                syncSubviews(of: parentView, childSlots: node.children)
-            case .navScreen:
-                if let screenVC = navScreens[node.slot] {
-                    syncSubviews(of: screenVC.contentRoot, childSlots: node.children)
-                    configureNavScreen(node: node, vc: screenVC)
+        if isReset {
+            views.reserveCapacity(state.nodes.count)
+        }
+
+        // Create missing UIKit views / controllers and apply style+props ONLY for touched slots
+        if isReset || definedStyleTable {
+            for (slot, node) in state.nodes {
+                ensureBackingObject(for: node)
+                if let v = views[slot] {
+                    applyStyleAndProps(node: node, view: v)
                 }
-            case .sheet:
-                if let sheetVC = presentedSheets[node.slot] {
-                    syncSubviews(of: sheetVC.contentRoot, childSlots: node.children)
+            }
+        } else {
+            for slot in dirtyStyleSlots {
+                guard let node = state.nodes[slot] else { continue }
+                ensureBackingObject(for: node)
+                if let v = views[slot] {
+                    applyStyleAndProps(node: node, view: v)
                 }
-            default:
-                break
             }
         }
 
-        // Reconcile navigation controllers, tab bars, sheets, and alerts
-        reconcileNavigationAndModals()
+        let t1 = CACurrentMediaTime()
+
+        // Rebuild view hierarchy ONLY for dirty containers (or all containers on reset/remove)
+        if isReset || removedAny {
+            for (_, node) in state.nodes {
+                switch node.kind {
+                case .view, .pressable, .scroll, .swiftView, .contextMenu:
+                    if !node.children.isEmpty || (views[node.slot]?.subviews.isEmpty == false) {
+                        guard let parentView = containerTargetView(for: node) else { continue }
+                        syncSubviews(of: parentView, childSlots: node.children)
+                    }
+                case .navScreen:
+                    if let screenVC = navScreens[node.slot] {
+                        syncSubviews(of: screenVC.contentRoot, childSlots: node.children)
+                        configureNavScreen(node: node, vc: screenVC)
+                    }
+                case .sheet:
+                    if let sheetVC = presentedSheets[node.slot] {
+                        syncSubviews(of: sheetVC.contentRoot, childSlots: node.children)
+                    }
+                default:
+                    break
+                }
+            }
+        } else {
+            for pSlot in dirtyParentSlots where pSlot != 0 {
+                guard let node = state.nodes[pSlot] else { continue }
+                switch node.kind {
+                case .view, .pressable, .scroll, .swiftView, .contextMenu:
+                    guard let parentView = containerTargetView(for: node) else { continue }
+                    syncSubviews(of: parentView, childSlots: node.children)
+                case .navScreen:
+                    if let screenVC = navScreens[node.slot] {
+                        syncSubviews(of: screenVC.contentRoot, childSlots: node.children)
+                        configureNavScreen(node: node, vc: screenVC)
+                    }
+                case .sheet:
+                    if let sheetVC = presentedSheets[node.slot] {
+                        syncSubviews(of: sheetVC.contentRoot, childSlots: node.children)
+                    }
+                default:
+                    break
+                }
+            }
+            for slot in dirtyStyleSlots {
+                if let node = state.nodes[slot], node.kind == .navScreen, let vc = navScreens[slot] {
+                    configureNavScreen(node: node, vc: vc)
+                }
+            }
+        }
+
+        // Fast-path root sync when there are no nav/tab/modal controllers
+        let hasAnyNavOrModal = !navStacks.isEmpty || !tabBars.isEmpty || !presentedSheets.isEmpty || !presentedAlerts.isEmpty || activeRootController != nil
+        if touchedNavOrModal || isReset || hasAnyNavOrModal {
+            if !hasAnyNavOrModal && navStacks.isEmpty && tabBars.isEmpty {
+                if let container = rootContainerView {
+                    syncSubviews(of: container, childSlots: state.rootChildren)
+                }
+            } else {
+                reconcileNavigationAndModals()
+            }
+        }
+
+        let t2 = CACurrentMediaTime()
+        return ((t1 - t0) * 1000.0, (t2 - t1) * 1000.0)
     }
 
     private func teardownAll() {
@@ -535,28 +683,64 @@ public final class WeltViewTree {
     }
 
     private func syncSubviews(of parentView: UIView, childSlots: [UInt32]) {
+        if childSlots.isEmpty {
+            if !parentView.subviews.isEmpty {
+                for existing in parentView.subviews where existing.tag != 0x5747_4C53 {
+                    existing.removeFromSuperview()
+                }
+            }
+            return
+        }
+
         var desired: [UIView] = []
         desired.reserveCapacity(childSlots.count)
         for cSlot in childSlots {
             guard let childNode = state.nodes[cSlot] else { continue }
-            if childNode.kind == .rawText || childNode.kind == .sheet || childNode.kind == .alert
-                || childNode.kind == .navStack || childNode.kind == .tabBar
-                || childNode.kind == .navScreen || childNode.kind == .tabItem {
+            let k = childNode.kind
+            if k == .rawText || k == .sheet || k == .alert
+                || k == .navStack || k == .tabBar
+                || k == .navScreen || k == .tabItem {
                 continue
             }
             if let v = views[cSlot] {
                 desired.append(v)
             }
         }
+
+        let currentSubs = parentView.subviews
+        // Fast path 1: empty container bulk insert in O(N) instead of O(N^2)
+        if currentSubs.isEmpty {
+            for sub in desired {
+                parentView.addSubview(sub)
+            }
+            return
+        }
+
+        // Fast path 2: exact order match -> zero UIKit mutations
+        if currentSubs.count == desired.count {
+            var allSame = true
+            for i in 0..<desired.count where currentSubs[i] !== desired[i] {
+                allSame = false
+                break
+            }
+            if allSame { return }
+        }
+
         let desiredSet = Set(desired.map(ObjectIdentifier.init))
-        for existing in parentView.subviews where !desiredSet.contains(ObjectIdentifier(existing)) {
+        for existing in currentSubs where existing.tag != 0x5747_4C53 && !desiredSet.contains(ObjectIdentifier(existing)) {
             existing.removeFromSuperview()
         }
+        let hasGlassBackdrop = parentView.subviews.first?.tag == 0x5747_4C53
+        let baseOffset = hasGlassBackdrop ? 1 : 0
         for (idx, sub) in desired.enumerated() {
+            let targetIdx = idx + baseOffset
             if sub.superview !== parentView {
-                parentView.insertSubview(sub, at: idx)
-            } else if let curIdx = parentView.subviews.firstIndex(of: sub), curIdx != idx {
-                parentView.insertSubview(sub, at: idx)
+                parentView.insertSubview(sub, at: targetIdx)
+            } else {
+                let subs = parentView.subviews
+                if targetIdx >= subs.count || subs[targetIdx] !== sub {
+                    parentView.insertSubview(sub, at: targetIdx)
+                }
             }
         }
     }
@@ -738,106 +922,164 @@ public final class WeltViewTree {
         let styles = resolved.records
         let cwhtEval = resolved.cwhtEval
 
-        // Visual styles
-        if let bg = WeltColorResolver.resolve(styles[42]) {
-            view.backgroundColor = bg
-        } else if node.kind == .view || node.kind == .pressable {
-            view.backgroundColor = .clear
-        }
-        if let bc = WeltColorResolver.resolve(styles[44]) {
-            view.layer.borderColor = bc.cgColor
-        }
-        let bw = max(styles[27]?.floatValue ?? 0, styles[28]?.floatValue ?? 0, styles[29]?.floatValue ?? 0, styles[30]?.floatValue ?? 0)
-        view.layer.borderWidth = CGFloat(bw)
+        // Visual styles (skip dictionary lookups completely when styles is empty)
+        if !styles.isEmpty {
+            if let bg = WeltColorResolver.resolve(styles[42]) {
+                if view.backgroundColor != bg { view.backgroundColor = bg }
+            } else if (node.kind == .view || node.kind == .pressable) && view.backgroundColor != nil && view.backgroundColor != .clear {
+                view.backgroundColor = .clear
+            }
+            if let bc = WeltColorResolver.resolve(styles[44]) {
+                view.layer.borderColor = bc.cgColor
+            }
+            if styles[27] != nil || styles[28] != nil || styles[29] != nil || styles[30] != nil {
+                let bw = max(styles[27]?.floatValue ?? 0, styles[28]?.floatValue ?? 0, styles[29]?.floatValue ?? 0, styles[30]?.floatValue ?? 0)
+                if view.layer.borderWidth != CGFloat(bw) {
+                    view.layer.borderWidth = CGFloat(bw)
+                }
+            } else if view.layer.borderWidth != 0 {
+                view.layer.borderWidth = 0
+            }
 
-        if let radius = styles[45]?.floatValue {
-            let rVal = max(0, Double(radius))
+            if let radius = styles[45]?.floatValue {
+                let rVal = max(0, Double(radius))
+                if allowCwhtAnimation, let ce = cwhtEval, ce.shouldAnimate {
+                    let trans = WeltSpringSpec.fromCwht(durationMs: ce.motionDurationMs, bounceQ8: ce.motionBounceQ8)
+                    motion.animateProperty(slot: node.slot, view: view, property: .borderRadius, to: rVal, transition: trans)
+                } else if view.layer.cornerRadius != CGFloat(rVal) {
+                    view.layer.cornerRadius = CGFloat(rVal)
+                }
+            }
+            if let overflow = styles[37]?.uintValue {
+                let clip = (overflow == 1 || overflow == 2)
+                if view.clipsToBounds != clip { view.clipsToBounds = clip }
+            }
+            let opacity = CGFloat(styles[50]?.floatValue ?? 1.0)
             if allowCwhtAnimation, let ce = cwhtEval, ce.shouldAnimate {
                 let trans = WeltSpringSpec.fromCwht(durationMs: ce.motionDurationMs, bounceQ8: ce.motionBounceQ8)
-                motion.animateProperty(slot: node.slot, view: view, property: .borderRadius, to: rVal, transition: trans)
-            } else {
-                view.layer.cornerRadius = CGFloat(rVal)
-            }
-        }
-        if let overflow = styles[37]?.uintValue {
-            view.clipsToBounds = (overflow == 1 || overflow == 2)
-        }
-        let opacity = CGFloat(styles[50]?.floatValue ?? 1.0)
-        if allowCwhtAnimation, let ce = cwhtEval, ce.shouldAnimate {
-            let trans = WeltSpringSpec.fromCwht(durationMs: ce.motionDurationMs, bounceQ8: ce.motionBounceQ8)
-            motion.animateProperty(slot: node.slot, view: view, property: .opacity, to: Double(opacity), transition: trans)
-            if let container = view as? WeltContainerView {
+                motion.animateProperty(slot: node.slot, view: view, property: .opacity, to: Double(opacity), transition: trans)
+                if let container = view as? WeltContainerView {
+                    container.baseOpacity = opacity
+                    if (node.propFlags & WeltPropFlag.extraAccessibility) != 0 {
+                        let disabled = boolProp(node, "disabled") ?? false
+                        if container.isDisabled != disabled { container.isDisabled = disabled }
+                    }
+                    if node.eventMaskLo != 0 { container.configureEvents(mask: node.eventMaskLo) }
+                }
+            } else if let container = view as? WeltContainerView {
                 container.baseOpacity = opacity
-                container.isDisabled = boolProp(node, "disabled") ?? false
-                container.configureEvents(mask: node.eventMaskLo)
+                if (node.propFlags & WeltPropFlag.extraAccessibility) != 0 {
+                    let disabled = boolProp(node, "disabled") ?? false
+                    if container.isDisabled != disabled { container.isDisabled = disabled }
+                }
+                if node.eventMaskLo != 0 { container.configureEvents(mask: node.eventMaskLo) }
+            } else if view.alpha != opacity {
+                view.alpha = opacity
             }
-        } else if let container = view as? WeltContainerView {
-            container.baseOpacity = opacity
-            container.isDisabled = boolProp(node, "disabled") ?? false
-            container.configureEvents(mask: node.eventMaskLo)
+            if let z = styles[41]?.intValue, view.layer.zPosition != CGFloat(z) {
+                view.layer.zPosition = CGFloat(z)
+            }
+            if let shadowOp = styles[60]?.floatValue, shadowOp > 0 {
+                view.layer.shadowOpacity = shadowOp
+                view.layer.shadowRadius = CGFloat(styles[61]?.floatValue ?? 4)
+                view.layer.shadowOffset = CGSize(
+                    width: CGFloat(styles[62]?.floatValue ?? 0),
+                    height: CGFloat(styles[63]?.floatValue ?? 2)
+                )
+                view.layer.shadowColor = (WeltColorResolver.resolve(styles[59]) ?? .black).cgColor
+            }
+            if let tint = WeltColorResolver.resolve(styles[64]) {
+                view.tintColor = tint
+            }
+
+            let hasTransformStyle = styles[65] != nil || styles[66] != nil || styles[67] != nil || styles[68] != nil || styles[69] != nil
+            if hasTransformStyle || allowCwhtAnimation || view.transform != .identity {
+                let sx = Double(styles[65]?.floatValue ?? 1)
+                let sy = Double(styles[66]?.floatValue ?? 1)
+                let tx = Double(styles[67]?.floatValue ?? 0)
+                let ty = Double(styles[68]?.floatValue ?? 0)
+                let rot = Double(styles[69]?.floatValue ?? 0)
+                motion.setBaseTransform(slot: node.slot, tx: tx, ty: ty, sx: sx, sy: sy, rot: rot)
+                if allowCwhtAnimation, let ce = cwhtEval, ce.shouldAnimate {
+                    let trans = WeltSpringSpec.fromCwht(durationMs: ce.motionDurationMs, bounceQ8: ce.motionBounceQ8)
+                    motion.animateProperty(slot: node.slot, view: view, property: .translateX, to: tx, transition: trans)
+                    motion.animateProperty(slot: node.slot, view: view, property: .translateY, to: ty, transition: trans)
+                    motion.animateProperty(slot: node.slot, view: view, property: .scaleX, to: sx, transition: trans)
+                    motion.animateProperty(slot: node.slot, view: view, property: .scaleY, to: sy, transition: trans)
+                    motion.animateProperty(slot: node.slot, view: view, property: .rotateDeg, to: rot, transition: trans)
+                } else if sx != 1 || sy != 1 || tx != 0 || ty != 0 || rot != 0 {
+                    var t = CGAffineTransform.identity
+                    t = t.translatedBy(x: CGFloat(tx), y: CGFloat(ty))
+                    t = t.rotated(by: CGFloat(rot * .pi / 180.0))
+                    t = t.scaledBy(x: CGFloat(sx), y: CGFloat(sy))
+                    view.transform = t
+                } else if view.transform != .identity {
+                    view.transform = .identity
+                }
+            }
+
+            if let dir = styles[38]?.uintValue {
+                let attr: UISemanticContentAttribute = dir == 1 ? .forceRightToLeft : .forceLeftToRight
+                if view.semanticContentAttribute != attr { view.semanticContentAttribute = attr }
+            } else if traits.isRTL && view.semanticContentAttribute != .forceRightToLeft {
+                view.semanticContentAttribute = .forceRightToLeft
+            }
         } else {
-            view.alpha = opacity
-        }
-        if let z = styles[41]?.intValue {
-            view.layer.zPosition = CGFloat(z)
-        }
-        if let shadowOp = styles[60]?.floatValue, shadowOp > 0 {
-            view.layer.shadowOpacity = shadowOp
-            view.layer.shadowRadius = CGFloat(styles[61]?.floatValue ?? 4)
-            view.layer.shadowOffset = CGSize(
-                width: CGFloat(styles[62]?.floatValue ?? 0),
-                height: CGFloat(styles[63]?.floatValue ?? 2)
-            )
-            view.layer.shadowColor = (WeltColorResolver.resolve(styles[59]) ?? .black).cgColor
-        }
-        if let tint = WeltColorResolver.resolve(styles[64]) {
-            view.tintColor = tint
+            if let container = view as? WeltContainerView {
+                if (node.propFlags & WeltPropFlag.extraAccessibility) != 0 {
+                    let disabled = boolProp(node, "disabled") ?? false
+                    if container.isDisabled != disabled { container.isDisabled = disabled }
+                }
+                if node.eventMaskLo != 0 { container.configureEvents(mask: node.eventMaskLo) }
+            }
+            if traits.isRTL && view.semanticContentAttribute != .forceRightToLeft {
+                view.semanticContentAttribute = .forceRightToLeft
+            }
         }
 
-        // Transforms
-        let sx = Double(styles[65]?.floatValue ?? 1)
-        let sy = Double(styles[66]?.floatValue ?? 1)
-        let tx = Double(styles[67]?.floatValue ?? 0)
-        let ty = Double(styles[68]?.floatValue ?? 0)
-        let rot = Double(styles[69]?.floatValue ?? 0)
-        motion.setBaseTransform(slot: node.slot, tx: tx, ty: ty, sx: sx, sy: sy, rot: rot)
-        if allowCwhtAnimation, let ce = cwhtEval, ce.shouldAnimate {
-            let trans = WeltSpringSpec.fromCwht(durationMs: ce.motionDurationMs, bounceQ8: ce.motionBounceQ8)
-            motion.animateProperty(slot: node.slot, view: view, property: .translateX, to: tx, transition: trans)
-            motion.animateProperty(slot: node.slot, view: view, property: .translateY, to: ty, transition: trans)
-            motion.animateProperty(slot: node.slot, view: view, property: .scaleX, to: sx, transition: trans)
-            motion.animateProperty(slot: node.slot, view: view, property: .scaleY, to: sy, transition: trans)
-            motion.animateProperty(slot: node.slot, view: view, property: .rotateDeg, to: rot, transition: trans)
-        } else if sx != 1 || sy != 1 || tx != 0 || ty != 0 || rot != 0 {
-            var t = CGAffineTransform.identity
-            t = t.translatedBy(x: CGFloat(tx), y: CGFloat(ty))
-            t = t.rotated(by: CGFloat(rot * .pi / 180.0))
-            t = t.scaledBy(x: CGFloat(sx), y: CGFloat(sy))
-            view.transform = t
-        } else {
-            view.transform = .identity
+        // Configure declarative native motion, links, and gestures (O(1) bitmask skip on plain nodes)
+        if (node.propFlags & WeltPropFlag.glassEffect) != 0, let glass = stringProp(node, "glassEffect") {
+            WeltLiquidGlass.applyGlassBackdropIfRequested(to: view, style: glass)
         }
-
-        // Configure declarative native motion, links, and gestures
-        WeltLiquidGlass.applyGlassBackdropIfRequested(to: view, style: stringProp(node, "glassEffect"))
-        configureMotionAndGestures(node: node, view: view)
-
-        // RTL semantic direction
-        if let dir = styles[38]?.uintValue {
-            view.semanticContentAttribute = dir == 1 ? .forceRightToLeft : .forceLeftToRight
-        } else {
-            view.semanticContentAttribute = traits.isRTL ? .forceRightToLeft : .unspecified
+        let gestureBits: UInt32 = (1 << 1) | (1 << 15) | (1 << 16) | (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
+        if (node.propFlags & WeltPropFlag.motionOrGesture) != 0
+            || (node.eventMaskLo & gestureBits) != 0
+            || cwhtBundle != nil
+            || gestures[node.slot] != nil {
+            configureMotionAndGestures(node: node, view: view)
         }
 
         // Control-specific props
         switch node.kind {
         case .text:
             if let tv = view as? WeltTextView {
-                let attr = buildAttributedText(for: node, inheritedStyles: styles)
                 let numLines = intProp(node, "numberOfLines") ?? 0
                 let align = textAlignment(from: styles[57]?.uintValue)
-                tv.update(attributedText: attr, selectable: node.selectable, numberOfLines: numLines, alignment: align)
-                tv.configureEvents(mask: node.eventMaskLo)
+                let canUsePlain = !node.selectable
+                    && node.children.isEmpty
+                    && styles[55] == nil
+                    && styles[56] == nil
+                    && styles[58] == nil
+                if canUsePlain {
+                    let fontSize = CGFloat(styles[51]?.floatValue ?? 16)
+                    let fontWeight = Int(styles[52]?.intValue ?? 400)
+                    let isItalic = (styles[53]?.uintValue ?? 0) == 1
+                    let isMono = (styles[54]?.uintValue ?? 0) == 1
+                    let font = WeltCoreTextMeasurer.makeCTFont(
+                        size: fontSize,
+                        weight: fontWeight,
+                        italic: isItalic,
+                        monospace: isMono,
+                        fontScale: traits.fontScale,
+                        boldText: traits.boldText
+                    ) as UIFont
+                    let color = WeltColorResolver.resolve(styles[43]) ?? .label
+                    tv.updatePlain(text: node.text, font: font, color: color, numberOfLines: numLines, alignment: align)
+                } else {
+                    let attr = buildAttributedText(for: node, inheritedStyles: styles)
+                    tv.update(attributedText: attr, selectable: node.selectable, numberOfLines: numLines, alignment: align)
+                }
+                if node.eventMaskLo != 0 { tv.configureEvents(mask: node.eventMaskLo) }
             }
         case .image:
             if let iv = view as? WeltImageView {
@@ -1096,7 +1338,11 @@ public final class WeltViewTree {
         }
 
         // Accessibility (name, role, value, state, custom actions) on real UIKit elements
-        applyAccessibility(node: node, view: view)
+        if (node.propFlags & WeltPropFlag.extraAccessibility) != 0 {
+            applyAccessibility(node: node, view: view)
+        } else if (node.propFlags & WeltPropFlag.testID) != 0, let tid = stringProp(node, "testID") {
+            view.accessibilityIdentifier = tid
+        }
     }
 
     private func applyAccessibility(node: WeltLiveNode, view: UIView) {
@@ -1165,103 +1411,166 @@ public final class WeltViewTree {
         rootStyle.direction = traits.isRTL ? 1 : 0
         let syntheticRoot = layoutEngine.addNode(tag: 0, style: rootStyle, hasMeasure: false)
 
-        var slotToLayoutId: [UInt32: UInt32] = [:]
-        var measureInputs: [UInt64: WeltTextMeasureInput] = [:]
-        var controlSizes: [UInt64: WeltSize] = [:]
+        struct LayoutEntry {
+            let slot: UInt32
+            let gen: UInt32
+            let lid: UInt32
+            let view: UIView
+            let isScroll: Bool
+            let hasLayoutEvent: Bool
+        }
+        var layoutEntries: [LayoutEntry] = []
+        layoutEntries.reserveCapacity(state.nodes.count)
+        var measureInputs: [WeltTextMeasureInput] = []
+        measureInputs.reserveCapacity(state.nodes.count / 2)
+        var controlSizes: [WeltSize] = []
+        let hasCwht = cwhtBundle != nil
+        let defDir: UInt8 = traits.isRTL ? 1 : 0
+        let controlTagMask: UInt64 = 1 << 62
 
         func buildLayoutNode(_ slot: UInt32) -> UInt32? {
             guard let node = state.nodes[slot] else { return nil }
-            if node.kind == .rawText || node.kind == .sheet || node.kind == .alert
-                || node.kind == .navStack || node.kind == .navScreen
-                || node.kind == .tabBar || node.kind == .tabItem {
+            let kind = node.kind
+            if kind == .rawText || kind == .sheet || kind == .alert
+                || kind == .navStack || kind == .navScreen
+                || kind == .tabBar || kind == .tabItem {
                 return nil
             }
 
-            let styles = resolvedStyleMap(for: node, containerWidth: Double(size.width)).records
-            var style = WeltLayoutEngine.style(from: styles, defaultDirection: traits.isRTL ? 1 : 0, isColumnDefault: true)
+            let style: WeltStyle
+            var textStyles: [UInt16: WeltStyleRecord]? = nil
+            if hasCwht {
+                let resolved = resolvedStyleMap(for: node, containerWidth: Double(size.width)).records
+                style = WeltLayoutEngine.style(from: resolved, defaultDirection: defDir, isColumnDefault: true)
+                if kind == .text { textStyles = resolved }
+            } else {
+                let baseRecs = node.styleId != 0 ? state.styleTable[node.styleId] : nil
+                style = WeltLayoutEngine.style(baseRecords: baseRecs, inlineRecords: node.inlineStyles, defaultDirection: defDir, isColumnDefault: true)
+            }
             var hasMeasure = false
-            let tag = UInt64(slot)
+            var tag: UInt64 = 0
 
-            switch node.kind {
+            switch kind {
             case .text:
                 hasMeasure = true
-                let plain = collectPlainText(for: node)
-                let fontSize = CGFloat(styles[51]?.floatValue ?? 16)
-                let fontWeight = Int(styles[52]?.intValue ?? 400)
-                let isItalic = (styles[53]?.uintValue ?? 0) == 1
-                let isMono = (styles[54]?.uintValue ?? 0) == 1
-                let lineH = styles[55].map { CGFloat($0.floatValue) }
-                let spacing = CGFloat(styles[56]?.floatValue ?? 0)
-                let numLines = intProp(node, "numberOfLines") ?? 0
-                measureInputs[tag] = WeltTextMeasureInput(
-                    text: plain,
-                    fontSize: fontSize,
-                    fontWeight: fontWeight,
-                    isItalic: isItalic,
-                    isMonospace: isMono,
-                    lineHeight: lineH,
-                    letterSpacing: spacing,
-                    numberOfLines: numLines,
-                    fontScale: traits.fontScale,
-                    boldText: traits.boldText
-                )
+                let plain = node.children.isEmpty ? node.text : collectPlainText(for: node)
+                let numLines = node.props.isEmpty ? 0 : (intProp(node, "numberOfLines") ?? 0)
+                tag = UInt64(measureInputs.count)
+                if textStyles == nil && node.styleId == 0 && node.inlineStyles.isEmpty {
+                    measureInputs.append(WeltTextMeasureInput(
+                        text: plain,
+                        fontSize: 16,
+                        fontWeight: 400,
+                        isItalic: false,
+                        isMonospace: false,
+                        lineHeight: nil,
+                        letterSpacing: 0,
+                        numberOfLines: numLines,
+                        fontScale: traits.fontScale,
+                        boldText: traits.boldText
+                    ))
+                } else {
+                    let st = textStyles ?? (node.styleId == 0 ? node.inlineStyles : state.resolvedStyles(for: node))
+                    let fontSize = CGFloat(st[51]?.floatValue ?? 16)
+                    let fontWeight = Int(st[52]?.intValue ?? 400)
+                    let isItalic = (st[53]?.uintValue ?? 0) == 1
+                    let isMono = (st[54]?.uintValue ?? 0) == 1
+                    let lineH = st[55].map { CGFloat($0.floatValue) }
+                    let spacing = CGFloat(st[56]?.floatValue ?? 0)
+                    measureInputs.append(WeltTextMeasureInput(
+                        text: plain,
+                        fontSize: fontSize,
+                        fontWeight: fontWeight,
+                        isItalic: isItalic,
+                        isMonospace: isMono,
+                        lineHeight: lineH,
+                        letterSpacing: spacing,
+                        numberOfLines: numLines,
+                        fontScale: traits.fontScale,
+                        boldText: traits.boldText
+                    ))
+                }
             case .switch:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 51, height: 31)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 51, height: 31))
             case .slider:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 200, height: 34)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 200, height: 34))
             case .button:
                 hasMeasure = true
+                tag = controlTagMask | UInt64(controlSizes.count)
                 let title = stringProp(node, "title") ?? (node.text.isEmpty ? collectPlainText(for: node) : node.text)
                 let approxW = max(64, Float(title.count) * 9.5 + 32)
-                controlSizes[tag] = WeltSize(width: approxW, height: 44)
+                controlSizes.append(WeltSize(width: approxW, height: 44))
             case .textField:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 200, height: 44)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 200, height: 44))
             case .textArea:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 200, height: 96)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 200, height: 96))
             case .picker:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 200, height: 34)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 200, height: 34))
             case .datePicker:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 140, height: 36)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 140, height: 36))
             case .segmentedControl:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 220, height: 34)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 220, height: 34))
             case .stepper:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 94, height: 32)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 94, height: 32))
             case .menu, .shareLink:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 120, height: 40)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 120, height: 40))
             case .toolbar:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: Float(size.width), height: 44)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: Float(size.width), height: 44))
             case .searchField:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: Float(size.width), height: 44)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: Float(size.width), height: 44))
             case .progressView:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 200, height: 12)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 200, height: 12))
             case .colorPicker:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 36, height: 36)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 36, height: 36))
             case .gauge:
                 hasMeasure = true
-                controlSizes[tag] = WeltSize(width: 200, height: 44)
+                tag = controlTagMask | UInt64(controlSizes.count)
+                controlSizes.append(WeltSize(width: 200, height: 44))
             default:
                 break
             }
 
-            // Scroll containers lay out content without clamping scroll axis
             let layoutId = layoutEngine.addNode(tag: tag, style: style, hasMeasure: hasMeasure)
-            slotToLayoutId[slot] = layoutId
+            if let v = views[slot] {
+                layoutEntries.append(LayoutEntry(
+                    slot: slot,
+                    gen: node.gen,
+                    lid: layoutId,
+                    view: v,
+                    isScroll: kind == .scroll,
+                    hasLayoutEvent: (node.eventMaskLo & (1 << 7)) != 0
+                ))
+            }
 
-            if node.kind != .text && node.kind != .button && node.kind != .list {
+            if kind != .text && kind != .button && kind != .list && !node.children.isEmpty {
                 var childLayoutIds: [UInt32] = []
+                childLayoutIds.reserveCapacity(node.children.count)
                 for cSlot in node.children {
                     if let cid = buildLayoutNode(cSlot) {
                         childLayoutIds.append(cid)
@@ -1278,37 +1587,47 @@ public final class WeltViewTree {
         layoutEngine.setChildren(parentId: syntheticRoot, children: topLayoutIds)
 
         layoutEngine.compute(rootId: syntheticRoot, availWidth: Float(size.width), availHeight: Float(size.height)) { tag, maxW, wMode, maxH, hMode in
-            if let textInput = measureInputs[tag] {
+            if (tag & controlTagMask) != 0 {
+                let idx = Int(tag & ~controlTagMask)
+                if idx < controlSizes.count {
+                    let ctrl = controlSizes[idx]
+                    let w = wMode == 1 ? maxW : (wMode == 2 ? min(ctrl.width, maxW) : ctrl.width)
+                    let h = hMode == 1 ? maxH : ctrl.height
+                    return WeltSize(width: w, height: h)
+                }
+                return WeltSize(width: 0, height: 0)
+            }
+            let idx = Int(tag)
+            if idx < measureInputs.count {
                 return WeltCoreTextMeasurer.measure(
-                    textInput,
+                    measureInputs[idx],
                     maxWidth: CGFloat(maxW),
                     widthMode: wMode,
                     maxHeight: CGFloat(maxH),
                     heightMode: hMode
                 )
             }
-            if let ctrl = controlSizes[tag] {
-                let w = wMode == 1 ? maxW : (wMode == 2 ? min(ctrl.width, maxW) : ctrl.width)
-                let h = hMode == 1 ? maxH : ctrl.height
-                return WeltSize(width: w, height: h)
-            }
             return WeltSize(width: 0, height: 0)
         }
 
-        for (slot, lid) in slotToLayoutId {
-            guard let view = views[slot], let node = state.nodes[slot] else { continue }
-            let rect = layoutEngine.rect(for: lid)
-            motion.applyLaidOutFrame(rect, forSlot: slot, view: view)
-            if let sv = view as? WeltScrollView {
-                let contentSz = layoutEngine.contentSize(for: lid)
+        let hasMotion = motion.hasRegisteredNodes
+        for entry in layoutEntries {
+            let rect = layoutEngine.rect(for: entry.lid)
+            if hasMotion {
+                motion.applyLaidOutFrame(rect, forSlot: entry.slot, view: entry.view)
+            } else if entry.view.frame != rect {
+                entry.view.frame = rect
+            }
+            if entry.isScroll, let sv = entry.view as? WeltScrollView {
+                let contentSz = layoutEngine.contentSize(for: entry.lid)
                 let cw = max(rect.width, contentSz.width)
                 let ch = max(rect.height, contentSz.height)
                 sv.contentSize = CGSize(width: cw, height: ch)
                 sv.contentContainer.frame = CGRect(x: 0, y: 0, width: cw, height: ch)
             }
-            if (node.eventMaskLo & (1 << 7)) != 0 {
+            if entry.hasLayoutEvent {
                 let payload = "{\"x\":\(rect.origin.x),\"y\":\(rect.origin.y),\"width\":\(rect.size.width),\"height\":\(rect.size.height)}"
-                emitEvent?(slot, node.gen, "layout", payload)
+                emitEvent?(entry.slot, entry.gen, "layout", payload)
             }
         }
     }

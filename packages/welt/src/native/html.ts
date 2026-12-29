@@ -867,6 +867,7 @@ export function mediaProps(tag: string, p: Props, out: Props) {
       loop: !!p.loop,
       controls: !!p.controls,
       audioOnly: tag === "audio",
+      onTimeUpdate: typeof p.onTimeUpdate === "function" || (tag === "audio" && !!p.controls),
     });
   }
 }

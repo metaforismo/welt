@@ -55,6 +55,7 @@ public struct WeltCanvasCommand: Equatable, Sendable {
 
 #if canImport(UIKit)
 import AVFoundation
+import AVKit
 import MapKit
 import SwiftUI
 import UIKit
@@ -455,67 +456,200 @@ public final class WeltVideoView: UIView, WeltNodeView {
     public var weltGen: UInt32 = 0
     public var weltEmit: WeltEventEmitter?
 
-    private var player: AVPlayer?
-    private let playerLayer = AVPlayerLayer()
-    private var currentSource: String = ""
+    private(set) var player: AVPlayer?
+    let childrenContainer = UIView()
+    private var display: AVPlayerLayer?
+    private var controller: AVPlayerViewController?
+    private var observations = [NSKeyValueObservation]()
+    private var ready: NSKeyValueObservation?
+    private var notifications = [NSObjectProtocol]()
+    private var periodic: Any?
+    private var currentSource = ""
     private var shouldLoop = false
-    private var endObserver: NSObjectProtocol?
+    private var firstFrame = false
+    private var resumeRate: Float = 0
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .black
-        playerLayer.videoGravity = .resizeAspect
-        layer.addSublayer(playerLayer)
+        addSubview(childrenContainer)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     deinit {
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        notifications.forEach { NotificationCenter.default.removeObserver($0) }
+        if let periodic { player?.removeTimeObserver(periodic) }
         player?.pause()
     }
 
-    public func configure(source: String, paused: Bool, muted: Bool, loop: Bool, rate: Float, resizeMode: String?) {
-        shouldLoop = loop
-        switch resizeMode {
-        case "cover": playerLayer.videoGravity = .resizeAspectFill
-        case "stretch": playerLayer.videoGravity = .resize
-        default: playerLayer.videoGravity = .resizeAspect
-        }
+    private func emit(_ event: String, _ extra: String = "") {
+        weltEmit?(weltSlot, weltGen, "action", "{\"event\":\"\(event)\"\(extra)}")
+    }
 
-        if source != currentSource {
-            currentSource = source
-            if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-            if let url = URL(string: source),
-               let scheme = url.scheme?.lowercased(),
-               (scheme == "https" || scheme == "http" || scheme == "file") {
-                let item = AVPlayerItem(url: url)
-                let p = AVPlayer(playerItem: item)
-                player = p
-                playerLayer.player = p
-                endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                    guard let self else { return }
-                    self.weltEmit?(self.weltSlot, self.weltGen, "action", "{\"event\":\"ended\"}")
-                    if self.shouldLoop {
-                        self.player?.seek(to: .zero)
-                        self.player?.play()
-                    }
+    private func failed() {
+        weltEmit?(weltSlot, weltGen, "error", "{\"message\":\"This media could not be played.\"}")
+    }
+
+    func seek(_ seconds: Double) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func detachDisplay() {
+        ready = nil
+        display?.player = nil
+        display?.removeFromSuperlayer()
+        display = nil
+        controller?.willMove(toParent: nil)
+        controller?.player = nil
+        controller?.view.removeFromSuperview()
+        controller?.removeFromParent()
+        controller = nil
+    }
+
+    func stop() {
+        observations.removeAll()
+        notifications.forEach { NotificationCenter.default.removeObserver($0) }
+        notifications.removeAll()
+        if let periodic { player?.removeTimeObserver(periodic) }
+        periodic = nil
+        detachDisplay()
+        player?.pause()
+        player = nil
+        currentSource = ""
+        firstFrame = false
+        resumeRate = 0
+    }
+
+    private func observe(_ p: AVPlayer, item: AVPlayerItem) {
+        observations.append(item.observe(\.status, options: [.initial,.new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self, self.player?.currentItem === item else { return }
+                if item.status == .failed { self.failed() }
+                if item.status == .readyToPlay, item.duration.seconds.isFinite {
+                    self.emit("loadedmetadata", ",\"duration\":\(item.duration.seconds)")
                 }
             }
+        })
+        observations.append(p.observe(\.rate, options: [.new,.old]) { [weak self] player, change in
+            let playing = (change.newValue ?? 0) != 0
+            guard playing != ((change.oldValue ?? 0) != 0) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.player === player else { return }
+                self.emit(playing ? "play" : "pause")
+            }
+        })
+        observations.append(p.observe(\.timeControlStatus) { [weak self] player, _ in
+            DispatchQueue.main.async {
+                guard self?.player === player, player.timeControlStatus == .playing, !player.isMuted else { return }
+                try? AVAudioSession.sharedInstance().setCategory(.playback)
+            }
+        })
+        let center = NotificationCenter.default
+        notifications.append(center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.emit("ended")
+            if self.shouldLoop { self.seek(0); self.player?.play() }
+        })
+        notifications.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.resumeRate = self?.player?.rate ?? 0
+            self?.player?.pause()
+        })
+        notifications.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.resumeRate > 0 else { return }
+            self.player?.rate = self.resumeRate
+            self.resumeRate = 0
+        })
+    }
+
+    private func shown() {
+        guard !firstFrame else { return }
+        firstFrame = true
+        emit("firstFrame")
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        attachController()
+    }
+
+    private func attachController() {
+        guard let controller, controller.parent == nil else { return }
+        var ancestor: UIResponder? = next
+        while let node = ancestor {
+            if let parent = node as? UIViewController {
+                parent.addChild(controller)
+                insertSubview(controller.view, at: 0)
+                controller.view.frame = bounds
+                controller.didMove(toParent: parent)
+                break
+            }
+            ancestor = node.next
         }
-        player?.isMuted = muted
-        if paused {
-            player?.pause()
-        } else {
-            player?.play()
-            if rate > 0 && rate != 1 { player?.rate = rate }
+    }
+
+    public func configure(source: String, paused: Bool, muted: Bool, loop: Bool, rate: Float, resizeMode: String?,
+                          controls: Bool = false, audioOnly: Bool = false, onTimeUpdate: Bool = false) {
+        shouldLoop = loop
+        if source != currentSource {
+            stop()
+            currentSource = source
+            guard !source.isEmpty else { return }
+            guard let url = URL(string: source), ["https","http","file"].contains(url.scheme?.lowercased() ?? "") else {
+                failed()
+                return
+            }
+            let item = AVPlayerItem(url: url)
+            let p = AVPlayer(playerItem: item)
+            player = p
+            observe(p,item:item)
         }
+        guard let player else { return }
+        childrenContainer.isUserInteractionEnabled = audioOnly
+        backgroundColor = audioOnly ? .clear : .black
+        if audioOnly { detachDisplay() }
+        else if controls && controller == nil {
+            detachDisplay()
+            let vc = AVPlayerViewController()
+            vc.showsPlaybackControls = true
+            vc.player = player
+            controller = vc
+            attachController()
+            ready = vc.observe(\.isReadyForDisplay, options: [.initial,.new]) { [weak self] vc, _ in
+                DispatchQueue.main.async { if self?.controller === vc && vc.isReadyForDisplay { self?.shown() } }
+            }
+        } else if !controls && display == nil {
+            detachDisplay()
+            let surface = AVPlayerLayer(player: player)
+            layer.insertSublayer(surface, at: 0)
+            surface.frame = bounds
+            display = surface
+            ready = surface.observe(\.isReadyForDisplay, options: [.initial,.new]) { [weak self] layer, _ in
+                DispatchQueue.main.async { if self?.display === layer && layer.isReadyForDisplay { self?.shown() } }
+            }
+        }
+        let gravity: AVLayerVideoGravity = resizeMode == "cover" ? .resizeAspectFill : resizeMode == "stretch" ? .resize : .resizeAspect
+        display?.videoGravity = gravity
+        controller?.videoGravity = gravity
+        if onTimeUpdate && periodic == nil {
+            periodic = player.addPeriodicTimeObserver(forInterval: CMTime(value:1,timescale:4), queue:.main) { [weak self] time in
+                if time.seconds.isFinite { self?.emit("timeupdate", ",\"currentTime\":\(time.seconds)") }
+            }
+        } else if !onTimeUpdate, let token = periodic {
+            player.removeTimeObserver(token)
+            periodic = nil
+        }
+        player.isMuted = muted
+        if paused { player.pause() }
+        else if resumeRate == 0 && player.rate != rate { player.rate = rate > 0 ? rate : 1 }
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        playerLayer.frame = bounds
+        childrenContainer.frame = bounds
+        controller?.view.frame = bounds
+        display?.frame = bounds
     }
 }
 

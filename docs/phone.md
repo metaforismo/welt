@@ -121,3 +121,5 @@ export function Status() {
 
 The phone saves shareable answers up to 1 MB with a positive `max-age` or `export const phoneCache = true`. It skips session data and honors `Cache-Control: no-store`.
 Raise `export const phoneData = 2` when older apps can no longer read the page or layout data. Set `phone.appStoreId` to show an Update button.
+
+The phone plays `<video controls src={movieURL} />` with system controls and `<audio controls src={songURL} />` with a play button and elapsed time. The ref exposes `play()`, `pause()` and `currentTime`. Playback pauses in the background.

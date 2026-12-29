@@ -240,6 +240,8 @@ public final class WeltViewTree {
             for op in applied.ops {
                 switch op {
                 case .create(let slot, let gen, _, _, let props), .updateProps(let slot, let gen, _, let props):
+                    if props["seekTo"] != nil, let node = state.nodes[slot], node.gen == gen,
+                       let video = views[slot] as? WeltVideoView, let time = doubleProp(node,"seekTo") { video.seek(time) }
                     guard case .bool(let focus) = props["focused"], state.nodes[slot]?.gen == gen,
                           let field = views[slot] as? WeltInput else { continue }
                     if focus {
@@ -459,6 +461,7 @@ public final class WeltViewTree {
                 gestures.removeValue(forKey: slot)
                 nodeStateBits.removeValue(forKey: slot)
                 if let v = views.removeValue(forKey: slot) {
+                    (v as? WeltVideoView)?.stop()
                     if !motion.handleWillRemove(slot: slot, view: v) {
                         v.removeFromSuperview()
                     }
@@ -530,7 +533,7 @@ public final class WeltViewTree {
                 let kids = node.children
                 guard !kids.isEmpty else { continue }
                 switch node.kind {
-                case .view, .pressable, .scroll, .swiftView, .contextMenu:
+                case .view, .pressable, .scroll, .swiftView, .contextMenu, .video:
                     guard let parentView = containerTargetView(for: node) else { continue }
                     for cSlot in kids {
                         if let childView = views[cSlot] {
@@ -558,7 +561,7 @@ public final class WeltViewTree {
         } else if removedAny {
             for (_, node) in state.nodes {
                 switch node.kind {
-                case .view, .pressable, .scroll, .swiftView, .contextMenu:
+                case .view, .pressable, .scroll, .swiftView, .contextMenu, .video:
                     if !node.children.isEmpty || (views[node.slot]?.subviews.isEmpty == false) {
                         guard let parentView = containerTargetView(for: node) else { continue }
                         syncSubviews(of: parentView, childSlots: node.children)
@@ -580,7 +583,7 @@ public final class WeltViewTree {
             for pSlot in dirtyParentSlots where pSlot != 0 {
                 guard let node = state.nodes[pSlot] else { continue }
                 switch node.kind {
-                case .view, .pressable, .scroll, .swiftView, .contextMenu:
+                case .view, .pressable, .scroll, .swiftView, .contextMenu, .video:
                     guard let parentView = containerTargetView(for: node) else { continue }
                     syncSubviews(of: parentView, childSlots: node.children)
                 case .navScreen:
@@ -624,7 +627,7 @@ public final class WeltViewTree {
         for (_, g) in gestures { g.detach() }
         gestures.removeAll()
         nodeStateBits.removeAll()
-        for (_, v) in views { v.removeFromSuperview() }
+        for (_, v) in views { (v as? WeltVideoView)?.stop(); v.removeFromSuperview() }
         controlMeasurements.removeAll()
         views.removeAll()
         liveRegions.removeAll()
@@ -792,6 +795,7 @@ public final class WeltViewTree {
     }
 
     private func containerTargetView(for node: WeltLiveNode) -> UIView? {
+        if let video = views[node.slot] as? WeltVideoView { return video.childrenContainer }
         if let scroll = views[node.slot] as? WeltScrollView {
             return scroll.contentContainer
         }
@@ -1357,7 +1361,10 @@ public final class WeltViewTree {
                     muted: boolProp(node, "muted") ?? false,
                     loop: boolProp(node, "loop") ?? false,
                     rate: Float(doubleProp(node, "rate") ?? 1.0),
-                    resizeMode: stringProp(node, "resizeMode")
+                    resizeMode: stringProp(node, "resizeMode"),
+                    controls: boolProp(node, "controls") ?? false,
+                    audioOnly: boolProp(node, "audioOnly") ?? false,
+                    onTimeUpdate: boolProp(node, "onTimeUpdate") ?? false
                 )
             }
         case .segmentedControl:

@@ -63,8 +63,12 @@ const FirstHeading = createContext<string | undefined>(undefined);
 const Busy = createContext<RouteEntry | undefined>(undefined);
 type Values = Record<string, unknown>;
 function remoteData(app: AppProps, publish: (map: Values) => void) {
+  let active: string;
   const saved = new Map<string, Values>();
-  const records = new Map<string, { controller?: AbortController; promise: Promise<Values> }>();
+  const records = new Map<
+    string,
+    { controller?: AbortController; promise: Promise<Values>; background: boolean }
+  >();
   const client = async () =>
     (await app.dataModule!()).createPhoneData({ server: app.phone!.server!, onExternal: app.onExternal });
   function drop(key: string) {
@@ -81,13 +85,13 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
     if (!record) {
       const controller = typeof AbortController !== "undefined" ? new AbortController() : undefined;
       const promise = client().then((c) => c.load(addressOf(entry), controller?.signal));
-      record = { controller, promise };
+      record = { controller, promise, background };
       records.set(key, record);
       promise.then(
         (values) => {
           if (records.get(key) === record) {
             saved.set(key, values);
-            if (!background) publish(values);
+            if (!background || active === key) publish(values);
           }
         },
         () => {
@@ -98,11 +102,19 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
     return record.promise.then((map) => map[route.id]);
   }
   function activate(key: string, keys: string[]) {
-    for (const stored of saved.keys()) if (!keys.includes(stored)) saved.delete(stored);
+    active = key;
+    for (const stored of saved.keys())
+      if (!keys.includes(stored)) {
+        drop(stored);
+        saved.delete(stored);
+      }
     const previous = saved.get(key);
     if (previous) publish(previous);
+    return () => {
+      if (!records.get(key)?.background) drop(key);
+    };
   }
-  async function refresh(entries: readonly RouteEntry[], key: string) {
+  async function refresh(entries: readonly RouteEntry[], key?: string) {
     await Promise.all(
       entries.map(async (e) => {
         if (!saved.has(e.key)) return;
@@ -419,12 +431,15 @@ function RouteView({
       if (!app.remote) throw Error("The server could not be reached.");
       const result = await (await app.remote.client()).submit(url, formData);
       if (result.external) return;
+      if (result.__weltRedirect) router.navigate(result.__weltRedirect);
+      const state = router.getState();
+      const entries = [...state.stack, ...state.tabs.flatMap((tab) => tab.stack), ...state.sheets];
       if (result.__weltRedirect) {
-        router.navigate(result.__weltRedirect);
+        const top = state.sheets.at(-1) ?? (state.tabs[state.activeTab]?.stack ?? state.stack).at(-1);
+        void app.remote.refresh(entries.filter((e) => e.key !== top?.key)).catch(() => {});
         return;
       }
-      const state = router.getState();
-      await app.remote.refresh([...state.stack, ...state.tabs.flatMap((tab) => tab.stack), ...state.sheets], key);
+      await app.remote.refresh(entries, key);
       setAction(result.actionData);
     } catch (error) {
       setFailure({ error: error as Error, retry: () => void submit(action, data, options) });
@@ -724,11 +739,10 @@ export function PhoneApp(props: AppProps) {
   const entry = useMemo(() => initial.getState().stack[0]!, [initial]);
   const active = state.sheets.at(-1) ?? (state.tabs[state.activeTab]?.stack ?? state.stack).at(-1)!;
   useLayoutEffect(() => {
-    remote?.activate(
+    return remote?.activate(
       active.key,
       [...state.stack, ...state.tabs.flatMap((tab) => tab.stack), ...state.sheets].map((e) => e.key),
     );
-    return () => remote?.drop(active.key);
   }, [active.key, remote]);
   const navigation = (frame: Frame) => <Navigation initial={initial} app={app} frame={frame} layout={root?.id} />;
   const [location, pending] = useState<RouteEntry>();

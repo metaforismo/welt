@@ -4,6 +4,38 @@ import CWeltLayout
 import UIKit
 import WeltProtocol
 
+#if DEBUG
+final class WeltPropertyWarnings {
+    static let shared = WeltPropertyWarnings()
+    private var reported: [WeltElementKind: Set<String>] = [:]
+
+    private func known(_ key: String, on kind: WeltElementKind) -> Bool {
+        switch key {
+        case "accessibilityLabel", "accessibilityHint", "accessibilityValue", "accessibilityHidden",
+             "accessibilityRole", "accessibilityActions", "role", "selected", "disabled",
+             "testID", "glassEffect", "enter", "exit", "layoutTransition", "motion", "sharedElementId",
+             "scrollLink", "gestureLink", "draggable", "droppable", "cwhtTableId", "dragPayload",
+             "longPressMinDuration", "placeholder", "value":
+            return true
+        case "secure", "type", "keyboardType", "returnKeyType":
+            return kind == .textField
+        default:
+            return false
+        }
+    }
+
+    func check(_ kind: WeltElementKind, _ keys: some Sequence<String>, warn: (String) -> Void) {
+        let field = kind == .textField || kind == .textArea
+        for key in keys where field || key.hasPrefix("accessibility") || key == "accessible" {
+            if known(key, on: kind) { continue }
+            if reported[kind, default: []].insert(key).inserted {
+                warn("Welt: \(kind) cannot display \(key)")
+            }
+        }
+    }
+}
+#endif
+
 public struct WeltEnvironmentTraits {
     public var colorScheme: String = "light"
     public var fontScale: CGFloat = 1.0
@@ -963,6 +995,11 @@ public final class WeltViewTree {
     // MARK: - Style, Props, & Accessibility
 
     private func applyStyleAndProps(node: WeltLiveNode, view: UIView, allowCwhtAnimation: Bool = false, defaultTextFont: UIFont? = nil) {
+        #if DEBUG
+        if !node.props.isEmpty {
+            WeltPropertyWarnings.shared.check(node.kind, node.props.keys) { print($0) }
+        }
+        #endif
         if node.eventMaskLo != 0, let nv = view as? WeltNodeView, nv.weltEmit == nil {
             nv.weltEmit = { [weak self] slot, gen, event, payload in
                 self?.emitEvent?(slot, gen, event, payload)

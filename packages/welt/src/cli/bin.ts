@@ -3,6 +3,17 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadWeltConfig, type AdapterName } from "../config.js";
 import { startBuiltServer } from "../deploy/node.js";
+import {
+  describeRoute,
+  readDriveMetadata,
+  removeDevDoor,
+  sendDriveCommand,
+  shotRoute,
+  startDriveDaemon,
+  stopDriveDaemon,
+  writeDevDoor,
+  type DriveCommandRequest,
+} from "../drive/index.js";
 import { RouteTreeError } from "../router/core/types.js";
 import { discoverRouteTree } from "../router/scan.js";
 import { generateRouteTypes } from "../router/typegen.js";
@@ -21,6 +32,26 @@ interface ParsedArgs {
   readonly flags: Readonly<Record<string, string | boolean>>;
 }
 
+const VALUE_FLAGS = new Set([
+  "root",
+  "port",
+  "host",
+  "adapter",
+  "template",
+  "welt-version",
+  "target",
+  "url",
+  "workers",
+  "filter",
+  "junit",
+  "profiles",
+  "routes",
+  "out",
+  "socket",
+  "viewport",
+  "color-scheme",
+]);
+
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
@@ -35,25 +66,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (
-          next !== undefined &&
-          !next.startsWith("-") &&
-          [
-            "root",
-            "port",
-            "host",
-            "adapter",
-            "template",
-            "welt-version",
-            "target",
-            "url",
-            "workers",
-            "filter",
-            "junit",
-            "profiles",
-            "routes",
-          ].includes(key)
-        ) {
+        if (next !== undefined && !next.startsWith("-") && VALUE_FLAGS.has(key)) {
           flags[key] = next;
           i++;
         } else {
@@ -71,6 +84,26 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     }
   }
   return { command, positionals, flags };
+}
+
+function parseViewportFlag(
+  raw: string | boolean | undefined,
+): { readonly width: number; readonly height: number } | undefined {
+  if (typeof raw !== "string") return undefined;
+  const m = /^(\d+)x(\d+)$/i.exec(raw.trim());
+  if (!m) return undefined;
+  const width = Number(m[1]);
+  const height = Number(m[2]);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 100 || height < 100) {
+    return undefined;
+  }
+  return { width, height };
+}
+
+function parseColorSchemeFlag(raw: string | boolean | undefined): "light" | "dark" | undefined {
+  if (raw === "dark") return "dark";
+  if (raw === "light") return "light";
+  return undefined;
 }
 
 function emit(
@@ -96,7 +129,10 @@ Usage:
   welt types [--root dir] [--json]
   welt check [--root dir] [--no-types] [--json]
   welt test [files...] [--target web|phone|all] [--url url] [--workers n] [--watch] [--junit [file]] [--filter text] [--root dir] [--json]
-  welt verify [--url url] [--routes /,/about] [--profiles ...] [--root dir] [--json]`;
+  welt verify [--url url] [--routes /,/about] [--profiles ...] [--root dir] [--json]
+  welt describe <route-or-url> [--url url] [--viewport WxH] [--color-scheme light|dark] [--root dir] [--json]
+  welt shot <route-or-url> [--out file.png] [--full-page] [--url url] [--viewport WxH] [--color-scheme light|dark] [--root dir] [--json]
+  welt drive <start|open|tap|type|choose|scroll|back|describe|shot|state|styles|stop> [args...] [--socket path] [--url url] [--root dir] [--json]`;
 
 const VALID_ADAPTERS: ReadonlySet<string> = new Set([
   "static",
@@ -141,7 +177,7 @@ async function main(): Promise<void> {
           emit(
             asJson,
             { ok: false, code: CLI_CODES.ERR_USAGE, message: "Missing target directory." },
-            "Usage: welt create <dir> [--template blank|tabs]",
+            "Usage: welt create <dir> [--template blank|tabs|full]",
           );
           process.exit(EXIT_USAGE);
         }
@@ -244,12 +280,14 @@ async function main(): Promise<void> {
         const port = typeof parsed.flags.port === "string" ? Number(parsed.flags.port) : 3000;
         const host = typeof parsed.flags.host === "string" ? parsed.flags.host : "127.0.0.1";
         const running = await startDevServer(config, { port, host });
+        writeDevDoor(root, { url: running.url, host: running.host, port: running.port });
         emit(
           asJson,
           { ok: true, code: CLI_CODES.OK, url: running.url, host: running.host, port: running.port },
           `Welt dev server listening on ${running.url}`,
         );
         const shutdown = async (): Promise<void> => {
+          removeDevDoor(root);
           await running.close();
           process.exit(EXIT_OK);
         };
@@ -410,6 +448,200 @@ async function main(): Promise<void> {
         process.exit(res.ok ? EXIT_OK : EXIT_ERROR);
       }
 
+      case "describe": {
+        const target = parsed.positionals[0] ?? "/";
+        const vp = parseViewportFlag(parsed.flags.viewport);
+        const cs = parseColorSchemeFlag(parsed.flags["color-scheme"]);
+        const res = await describeRoute({
+          root,
+          routeOrUrl: target,
+          url: typeof parsed.flags.url === "string" ? parsed.flags.url : undefined,
+          width: vp?.width,
+          height: vp?.height,
+          colorScheme: cs,
+        });
+        emit(
+          asJson,
+          {
+            ok: res.ok,
+            code: res.ok ? CLI_CODES.OK : CLI_CODES.ERR_DRIVE,
+            text: res.description?.text ?? "",
+            approxTokens: res.description?.approxTokens ?? 0,
+            description: res.description,
+            delta: res.delta,
+          },
+          res.description?.text ?? res.message ?? "",
+        );
+        process.exit(res.ok ? EXIT_OK : EXIT_ERROR);
+      }
+
+      case "shot": {
+        const target = parsed.positionals[0] ?? "/";
+        const outFile =
+          typeof parsed.flags.out === "string"
+            ? resolve(root, parsed.flags.out)
+            : resolve(root, ".welt", "shot.png");
+        const vp = parseViewportFlag(parsed.flags.viewport);
+        const cs = parseColorSchemeFlag(parsed.flags["color-scheme"]);
+        const res = await shotRoute({
+          root,
+          routeOrUrl: target,
+          outFile,
+          fullPage: Boolean(parsed.flags["full-page"]),
+          url: typeof parsed.flags.url === "string" ? parsed.flags.url : undefined,
+          width: vp?.width,
+          height: vp?.height,
+          colorScheme: cs,
+        });
+        emit(
+          asJson,
+          {
+            ok: res.ok,
+            code: res.ok ? CLI_CODES.OK : CLI_CODES.ERR_DRIVE,
+            outFile: res.outFile,
+            bytes: res.bytes,
+            delta: res.delta,
+          },
+          res.ok
+            ? `Saved screenshot to ${res.outFile} (${res.bytes} bytes).`
+            : (res.message ?? "Screenshot failed."),
+        );
+        process.exit(res.ok ? EXIT_OK : EXIT_ERROR);
+      }
+
+      case "drive": {
+        const sub = parsed.positionals[0];
+        const rest = parsed.positionals.slice(1);
+        const explicitSocket =
+          typeof parsed.flags.socket === "string" ? resolve(parsed.flags.socket) : undefined;
+        const vp = parseViewportFlag(parsed.flags.viewport);
+        const cs = parseColorSchemeFlag(parsed.flags["color-scheme"]);
+
+        if (!sub) {
+          emit(
+            asJson,
+            { ok: false, code: CLI_CODES.ERR_USAGE, message: "Missing drive subcommand." },
+            "Usage: welt drive <start|open|tap|type|choose|scroll|back|describe|shot|state|styles|stop> [args...]",
+          );
+          process.exit(EXIT_USAGE);
+        }
+
+        if (sub === "start") {
+          const meta = await startDriveDaemon({
+            root,
+            url: typeof parsed.flags.url === "string" ? parsed.flags.url : undefined,
+            socketPath: explicitSocket,
+            width: vp?.width,
+            height: vp?.height,
+            colorScheme: cs,
+          });
+          emit(
+            asJson,
+            { ok: true, code: CLI_CODES.OK, session: meta },
+            `Drive session started on ${meta.socketPath} (${meta.url}, pid ${meta.pid}).`,
+          );
+          process.exit(EXIT_OK);
+        }
+
+        if (sub === "stop") {
+          const stopped = await stopDriveDaemon(root, explicitSocket);
+          emit(
+            asJson,
+            { ok: true, code: CLI_CODES.OK, stopped },
+            stopped ? "Drive session stopped." : "No active drive session.",
+          );
+          process.exit(EXIT_OK);
+        }
+
+        const meta = readDriveMetadata(root);
+        const socketPath = explicitSocket ?? meta?.socketPath;
+        if (!socketPath) {
+          emit(
+            asJson,
+            {
+              ok: false,
+              code: CLI_CODES.ERR_DRIVE,
+              message: 'No active drive session. Start one with "welt drive start".',
+            },
+            'No active drive session. Start one with "welt drive start".',
+          );
+          process.exit(EXIT_ERROR);
+        }
+
+        let req: DriveCommandRequest;
+        switch (sub) {
+          case "open":
+            req = { cmd: "open", path: rest[0] ?? "/" };
+            break;
+          case "tap":
+            req = { cmd: "tap", target: rest.join(" ") };
+            break;
+          case "type":
+            req = { cmd: "type", field: rest[0], value: rest.slice(1).join(" ") };
+            break;
+          case "choose":
+            req = {
+              cmd: "choose",
+              field: rest[0],
+              option: rest.length > 1 ? rest.slice(1).join(" ") : undefined,
+            };
+            break;
+          case "scroll": {
+            const raw = rest[0] ?? "down";
+            const y = raw === "down" ? 400 : raw === "up" ? -400 : Number(raw);
+            req = { cmd: "scroll", y: Number.isFinite(y) ? y : 400, target: rest[1] };
+            break;
+          }
+          case "back":
+            req = { cmd: "back" };
+            break;
+          case "describe":
+            req = { cmd: "describe" };
+            break;
+          case "state":
+            req = { cmd: "state" };
+            break;
+          case "styles":
+            req = { cmd: "styles", target: rest.join(" ") };
+            break;
+          case "shot":
+            req = {
+              cmd: "shot",
+              outFile: rest[0]
+                ? resolve(root, rest[0])
+                : typeof parsed.flags.out === "string"
+                  ? resolve(root, parsed.flags.out)
+                  : resolve(root, ".welt", "shot.png"),
+              fullPage: Boolean(parsed.flags["full-page"]),
+            };
+            break;
+          default:
+            emit(
+              asJson,
+              { ok: false, code: CLI_CODES.ERR_USAGE, message: `Unknown drive command "${sub}".` },
+              `Unknown drive command "${sub}".`,
+            );
+            process.exit(EXIT_USAGE);
+        }
+
+        const res = await sendDriveCommand(socketPath, req);
+        const human =
+          res.description?.text ??
+          (res.outFile ? `Saved screenshot to ${res.outFile} (${res.bytes} bytes).` : undefined) ??
+          res.message ??
+          JSON.stringify(res.delta ?? res);
+        emit(
+          asJson,
+          {
+            ...res,
+            ok: res.ok,
+            code: res.ok ? CLI_CODES.OK : CLI_CODES.ERR_DRIVE,
+          },
+          res.ok ? human : (res.message ?? `Drive error [${res.code}]`),
+        );
+        process.exit(res.ok ? EXIT_OK : EXIT_ERROR);
+      }
+
       case "run": {
         if (parsed.positionals[0] === "ios") {
           const nativeCliPath = "../native/cli-ios.js";
@@ -436,7 +668,11 @@ async function main(): Promise<void> {
         }
         emit(
           asJson,
-          { ok: false, code: CLI_CODES.ERR_USAGE, message: `Unknown run target "${parsed.positionals[0] ?? ""}".` },
+          {
+            ok: false,
+            code: CLI_CODES.ERR_USAGE,
+            message: `Unknown run target "${parsed.positionals[0] ?? ""}".`,
+          },
           `Unknown run target "${parsed.positionals[0] ?? ""}".`,
         );
         process.exit(EXIT_USAGE);
@@ -461,7 +697,11 @@ async function main(): Promise<void> {
             ? CLI_CODES.ERR_START
             : parsed.command === "create"
               ? CLI_CODES.ERR_CREATE
-              : CLI_CODES.ERR_UNKNOWN;
+              : parsed.command === "verify"
+                ? CLI_CODES.ERR_VERIFY
+                : parsed.command === "drive" || parsed.command === "shot" || parsed.command === "describe"
+                  ? CLI_CODES.ERR_DRIVE
+                  : CLI_CODES.ERR_UNKNOWN;
     const message = err instanceof Error ? err.message : String(err);
     const detailCode = err instanceof RouteTreeError ? err.code : code;
     emit(asJson, { ok: false, code, detailCode, message }, `Error [${detailCode}]: ${message}`);

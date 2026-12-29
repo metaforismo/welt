@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { WasmLayoutEngine, type LayoutRect, type LayoutSize } from "./layout-wasm.js";
 import type { ReconcilerFactory } from "./reconciler-types.js";
+import type { SimulatorSwiftEngine, SimulatorSwiftEvaluation } from "./swift-bridge.js";
 import {
   mountNativeApp,
   setNativeEnvironment,
@@ -295,6 +296,7 @@ const KIND_NAMES: Readonly<Record<number, string>> = {
   [WireElementKind.TabBar]: "TabBar",
   [WireElementKind.TabItem]: "TabItem",
   [WireElementKind.RawText]: "RawText",
+  [WireElementKind.SwiftView]: "SwiftView",
 };
 
 function resolveColor(record: WireStyleRecord | undefined, dark: boolean): SimulatorColor | null {
@@ -448,6 +450,7 @@ export interface CreateSimulatorOptions {
   readonly wasmBytes: Uint8Array;
   readonly reconcilerFactory: ReconcilerFactory;
   readonly painter?: SimulatorPainter;
+  readonly swiftEngine?: SimulatorSwiftEngine;
   readonly device?: Partial<SimulatorDeviceSpec>;
   readonly hardware?: Partial<SimulatorHardwareState>;
 }
@@ -481,6 +484,7 @@ export async function createSimulatorSession(
     paintTree: options.painter?.paintTree ?? softwareFallback.paintTree,
   };
   const nodes = new Map<number, SimNode>();
+  const swiftEvals = new Map<number, SimulatorSwiftEvaluation>();
   const styleTable = new Map<number, WireStyleRecord[]>();
   const rootChildren: number[] = [];
   let frameCounter = 0;
@@ -1166,6 +1170,19 @@ export async function createSimulatorSession(
           interactive = true;
           break;
         }
+        case WireElementKind.SwiftView: {
+          const swiftEval = evaluateSwiftNode(n);
+          if (swiftEval) {
+            for (const rn of swiftEval.renderNodes) children.push(rn);
+          }
+          for (const cid of n.children) {
+            const c = nodes.get(cid);
+            if (c && c.visibleOnScreen && c.kind !== WireElementKind.RawText) {
+              children.push(toRenderNode(c, viewPath, depth + 1));
+            }
+          }
+          break;
+        }
         default: {
           for (const cid of n.children) {
             const c = nodes.get(cid);
@@ -1290,6 +1307,26 @@ export async function createSimulatorSession(
     };
   };
 
+  const evaluateSwiftNode = (n: SimNode): SimulatorSwiftEvaluation | null => {
+    if (n.kind !== WireElementKind.SwiftView || !options.swiftEngine) return null;
+    const src = typeof n.props["swiftSource"] === "string" ? n.props["swiftSource"] : "";
+    const typeName = String(n.props["typeName"] ?? n.props["moduleName"] ?? "SwiftView");
+    if (!src) return null;
+    const swiftProps =
+      n.props["swiftProps"] && typeof n.props["swiftProps"] === "object"
+        ? (n.props["swiftProps"] as Record<string, unknown>)
+        : {};
+    const evaluated = options.swiftEngine.evaluateSwiftView({
+      swiftSource: src,
+      typeName,
+      props: swiftProps,
+      frame: n.absRect,
+      appearance: hardware.appearance,
+    });
+    swiftEvals.set(n.slot, evaluated);
+    return evaluated;
+  };
+
   const activeTitle = (): string | null => {
     for (const n of nodes.values()) {
       if (n.kind === WireElementKind.NavStack && n.children.length > 0) {
@@ -1362,6 +1399,23 @@ export async function createSimulatorSession(
           interactive,
           frame: n.absRect,
         });
+        if (n.kind === WireElementKind.SwiftView) {
+          const swiftEval = evaluateSwiftNode(n);
+          if (swiftEval) {
+            for (const se of swiftEval.elements) {
+              elements.push({
+                slot: n.slot,
+                kind: se.kind,
+                role: se.role,
+                testID: "",
+                label: se.label,
+                value: null,
+                interactive: se.interactive,
+                frame: se.frame,
+              });
+            }
+          }
+        }
       }
       const title = activeTitle();
       const summary = [
@@ -1411,6 +1465,20 @@ export async function createSimulatorSession(
             if (idx >= 0) {
               mounted.dispatchEvent(n.slot, n.gen, "action", JSON.stringify({ index: idx, title: acts[idx]!.title ?? "OK" }));
               mounted.dispatchEvent(n.slot, n.gen, "dismiss", "{}");
+              runLayout();
+              return { ok: true, targetSlot: n.slot };
+            }
+          }
+          if (n.kind === WireElementKind.SwiftView && n.visibleOnScreen) {
+            const swiftEval = evaluateSwiftNode(n);
+            const matched = swiftEval?.elements.find((se) => se.interactive && se.label === target);
+            if (matched?.actionEvent) {
+              mounted.dispatchEvent(
+                n.slot,
+                n.gen,
+                "swiftEvent",
+                JSON.stringify({ name: matched.actionEvent.name, args: matched.actionEvent.args }),
+              );
               runLayout();
               return { ok: true, targetSlot: n.slot };
             }

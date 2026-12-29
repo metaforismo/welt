@@ -44,6 +44,7 @@ export const WireElementKind = {
   TabBar: 18,
   TabItem: 19,
   RawText: 20,
+  SwiftView: 21,
 } as const;
 
 export type WireElementKindValue = (typeof WireElementKind)[keyof typeof WireElementKind];
@@ -70,6 +71,7 @@ export const WireEventBit = {
   hover: 1 << 18,
   drag: 1 << 19,
   drop: 1 << 20,
+  swiftEvent: 1 << 21,
 } as const;
 
 export interface WireHandle {

@@ -58,12 +58,13 @@ export const ElementKind = {
   TabBar: 18,
   TabItem: 19,
   RawText: 20,
+  SwiftView: 21,
 } as const;
 
 export type ElementKindValue = (typeof ElementKind)[keyof typeof ElementKind];
 
 export const ELEMENT_KIND_MIN = 1;
-export const ELEMENT_KIND_MAX = 20;
+export const ELEMENT_KIND_MAX = 21;
 
 export const EventBit = {
   press: 1 << 0,
@@ -87,9 +88,10 @@ export const EventBit = {
   hover: 1 << 18,
   drag: 1 << 19,
   drop: 1 << 20,
+  swiftEvent: 1 << 21,
 } as const;
 
-export const VALID_EVENT_MASK_LO = 0x001f_ffff;
+export const VALID_EVENT_MASK_LO = 0x003f_ffff;
 
 export const StyleValueTag = {
   Auto: 0,

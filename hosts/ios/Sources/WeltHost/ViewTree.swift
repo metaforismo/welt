@@ -339,7 +339,7 @@ public final class WeltViewTree {
         // Rebuild view hierarchy for plain containers & scrolls
         for (_, node) in state.nodes {
             switch node.kind {
-            case .view, .pressable, .scroll:
+            case .view, .pressable, .scroll, .swiftView:
                 guard let parentView = containerTargetView(for: node) else { continue }
                 syncSubviews(of: parentView, childSlots: node.children)
             case .navScreen:
@@ -458,6 +458,8 @@ public final class WeltViewTree {
             v = WeltPicker()
         case .datePicker:
             v = WeltDatePicker()
+        case .swiftView:
+            v = WeltSwiftHostView()
         default:
             v = WeltContainerView()
         }
@@ -497,6 +499,9 @@ public final class WeltViewTree {
     private func containerTargetView(for node: WeltLiveNode) -> UIView? {
         if let scroll = views[node.slot] as? WeltScrollView {
             return scroll.contentContainer
+        }
+        if let swiftHost = views[node.slot] as? WeltSwiftHostView {
+            return swiftHost.childrenContainer
         }
         return views[node.slot]
     }
@@ -914,6 +919,12 @@ public final class WeltViewTree {
                     mode: stringProp(node, "mode"),
                     style: stringProp(node, "pickerStyle")
                 )
+            }
+        case .swiftView:
+            if let sw = view as? WeltSwiftHostView {
+                let typeName = stringProp(node, "typeName") ?? stringProp(node, "moduleName") ?? "SwiftView"
+                let swiftProps = jsonDictProp(node, "swiftProps") ?? [:]
+                sw.configure(typeName: typeName, props: swiftProps, parentController: hostViewController)
             }
         default:
             break
@@ -1427,6 +1438,7 @@ public final class WeltViewTree {
         case .tabBar: return "TabBar"
         case .tabItem: return "TabItem"
         case .rawText: return "RawText"
+        case .swiftView: return "SwiftView"
         }
     }
 }

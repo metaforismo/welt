@@ -288,6 +288,38 @@ public final class WeltJSEngine: NSObject {
         }
         ctx.setObject(setThemeBlock, forKeyedSubscript: "__weltSetTheme" as NSString)
 
+        // `"use native"` async Swift function bridge preserving file + line on errors
+        let invokeNativeBlock: @convention(block) (String, String, JSValue, JSValue) -> Void = {
+            [weak self] fnName, argsJSON, resolveFn, rejectFn in
+            guard let self else { return }
+            let managedResolve = JSManagedValue(value: resolveFn)
+            let managedReject = JSManagedValue(value: rejectFn)
+            self.vm?.addManagedReference(managedResolve, withOwner: self)
+            self.vm?.addManagedReference(managedReject, withOwner: self)
+
+            var parsedArgs: [Any] = []
+            if let data = argsJSON.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+                parsedArgs = arr
+            }
+
+            Task.detached(priority: .userInitiated) {
+                let result = await WeltSwiftRegistry.shared.invokeNativeFunction(name: fnName, args: parsedArgs)
+                self.performOnJSThread { [weak self] in
+                    guard let self else { return }
+                    switch result {
+                    case .success(let value):
+                        managedResolve?.value?.call(withArguments: [value])
+                    case .failure(let err):
+                        managedReject?.value?.call(withArguments: [err.toDictionary()])
+                    }
+                    self.vm?.removeManagedReference(managedResolve, withOwner: self)
+                    self.vm?.removeManagedReference(managedReject, withOwner: self)
+                }
+            }
+        }
+        ctx.setObject(invokeNativeBlock, forKeyedSubscript: "__weltInvokeNative" as NSString)
+
         // Native fetch backed by URLSession
         let fetchBlock: @convention(block) (String, String, [String: String], String?, JSValue, JSValue) -> Void = {
             [weak self] urlStr, method, headers, body, resolveFn, rejectFn in

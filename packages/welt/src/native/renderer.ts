@@ -86,6 +86,7 @@ const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
   "welt-navscreen": WireElementKind.NavScreen,
   "welt-tabbar": WireElementKind.TabBar,
   "welt-tabitem": WireElementKind.TabItem,
+  "welt-swiftview": WireElementKind.SwiftView,
 };
 
 export interface NativeCommitError {
@@ -196,6 +197,7 @@ const EVENT_PROP_MAP: ReadonlyArray<readonly [string, string, number]> = [
   ["onHover", "hover", WireEventBit.hover],
   ["onDrag", "drag", WireEventBit.drag],
   ["onDrop", "drop", WireEventBit.drop],
+  ["onSwiftEvent", "swiftEvent", WireEventBit.swiftEvent],
 ];
 
 export interface NativeNodeInstance {

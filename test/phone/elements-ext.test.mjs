@@ -9,7 +9,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../..");
 const layoutWasmPath = resolve(repoRoot, "crates/layout/dist/welt_layout.wasm");
 
-test("protocol accepts all 14 extended ElementKinds (22..35) and rejects kind 36", async () => {
+test("protocol accepts all 15 extended ElementKinds (22..36) and rejects kind 37", async () => {
   const { CommitBuilder, ElementKind, EventBit, ProtocolState } = await import(
     "../../packages/protocol/dist/index.js"
   );
@@ -29,6 +29,7 @@ test("protocol accepts all 14 extended ElementKinds (22..35) and rejects kind 36
     ["ColorPicker", 33],
     ["ShareLink", 34],
     ["Gauge", 35],
+    ["Icon", 36],
   ];
 
   const b = new CommitBuilder(1);
@@ -44,9 +45,9 @@ test("protocol accepts all 14 extended ElementKinds (22..35) and rejects kind 36
   const state = new ProtocolState();
   const res = state.applyBuffer(b.finish());
   assert.equal(res.ok, true);
-  assert.equal(state.nodes.size, 14);
+  assert.equal(state.nodes.size, 15);
 
-  const badBuf = new CommitBuilder(2).create({ slot: 50, gen: 1 }, 36).finish();
+  const badBuf = new CommitBuilder(2).create({ slot: 50, gen: 1 }, 37).finish();
   const badRes = state.applyBuffer(badBuf);
   assert.equal(badRes.ok, false);
   assert.equal(badRes.error.code, "UNKNOWN_ELEMENT_KIND");

@@ -252,10 +252,11 @@ test("details opens by a tap, says expanded, calls onToggle once",async t=>{
   const s=await screen(t,disclosure({onToggle:e=>events.push([e.currentTarget.open,e.newState])}));
   const status=()=>s.describe().elements.find(e=>e.testID==="toggle").value;
   assert.equal(status(),"collapsed");
-  assert.ok(s.describe().elements.some(e=>e.label==="›"));
+  assert.equal([...wire(t,disclosure({})).nodes.values()].find(n=>n.kind===36)?.props.rotation,0);
   s.tap("More");
   assert.equal(status(),"expanded");
-  assert.ok(s.describe().elements.some(e=>e.label==="⌄"));
+  assert.equal([...wire(t,disclosure({open:true})).nodes.values()].find(n=>n.kind===36)?.props.rotation,90);
+  assert.ok(!s.describe().elements.some(e=>e.role==="icon" || e.label==="⌄"));
   assert.ok(s.describe().elements.some(e=>e.label==="Secret"));
   assert.deepEqual(events,[[true,"open"]]);
   s.tap("toggle");
@@ -368,4 +369,11 @@ test("insertion sends one position record per changed row, content edits keep th
   assert.equal(byId("A").children[0],marker);
   assert.equal(state.nodes.get(marker).text,"1.");
   assert.equal(byId("A").props.accessibilityLabel,"New A");
+});
+
+test("a symbol carries its color without hiding the following text", async t=>{
+  const page=h("div",null,h("welt-icon",{name:"chevron.right",color:"red",size:13}),h("p",null,"Next"));
+  const icon=[...wire(t,page).nodes.values()].find(n=>n.kind===36);
+  assert.ok(icon.inlineStyles.has(43));
+  assert.ok((await screen(t,page)).describe().elements.some(n=>n.label==="Next"));
 });

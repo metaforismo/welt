@@ -313,6 +313,7 @@ const KIND_NAMES: Readonly<Record<number, string>> = {
   [WireElementKind.ColorPicker]: "ColorPicker",
   [WireElementKind.ShareLink]: "ShareLink",
   [WireElementKind.Gauge]: "Gauge",
+  [WireElementKind.Icon]: "Icon",
 };
 
 function resolveColor(record: WireStyleRecord | undefined, dark: boolean): SimulatorColor | null {
@@ -1486,7 +1487,7 @@ export async function createSimulatorSession(
     describe(): SimulatorScreenDescription {
       const elements: SimulatorElementDescription[] = [];
       for (const n of documentOrder()) {
-        if (!n.visibleOnScreen || n.kind === WireElementKind.RawText) continue;
+        if (!n.visibleOnScreen || n.kind === WireElementKind.RawText || n.kind === WireElementKind.Icon) continue;
         const kind = KIND_NAMES[n.kind] ?? "View";
         const testID = typeof n.props["testID"] === "string" ? n.props["testID"] : "";
         const label = String(
@@ -1753,7 +1754,7 @@ export async function createSimulatorSession(
       const out: SimulatorFrameEntry[] = [];
       for (const slot of Array.from(nodes.keys()).sort((a, b) => a - b)) {
         const n = nodes.get(slot)!;
-        if (!n.visibleOnScreen || n.kind === WireElementKind.RawText) continue;
+        if (!n.visibleOnScreen || n.kind === WireElementKind.RawText || n.kind === WireElementKind.Icon) continue;
         const testID = typeof n.props["testID"] === "string" ? n.props["testID"] : "";
         const label = String(
           n.props["accessibilityLabel"] ??

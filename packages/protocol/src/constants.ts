@@ -73,12 +73,13 @@ export const ElementKind = {
   ColorPicker: 33,
   ShareLink: 34,
   Gauge: 35,
+  Icon: 36,
 } as const;
 
 export type ElementKindValue = (typeof ElementKind)[keyof typeof ElementKind];
 
 export const ELEMENT_KIND_MIN = 1;
-export const ELEMENT_KIND_MAX = 35;
+export const ELEMENT_KIND_MAX = 36;
 
 export const EventBit = {
   press: 1 << 0,

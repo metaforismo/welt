@@ -4,9 +4,9 @@ import XCTest
 @testable import WeltProtocol
 
 final class ElementsExtTests: XCTestCase {
-    func testProtocolDecodesAllExtendedElementKindsAndRefusesUnknown36() {
+    func testProtocolDecodesAllExtendedElementKindsAndRefusesUnknown37() {
         var rows: [[UInt32]] = []
-        for kind in UInt32(22)...UInt32(35) {
+        for kind in UInt32(22)...UInt32(36) {
             let slot = kind - 21
             rows.append([1, slot, 1, kind, 0, 0, 0, 0])
         }
@@ -34,24 +34,25 @@ final class ElementsExtTests: XCTestCase {
         case .failure(let err):
             XCTFail("Expected valid extended elements commit, got \(err)")
         case .success:
-            XCTAssertEqual(state.nodes.count, 14)
+            XCTAssertEqual(state.nodes.count, 15)
             XCTAssertEqual(state.nodes[1]?.kind, .canvas)
             XCTAssertEqual(state.nodes[14]?.kind, .gauge)
+            XCTAssertEqual(state.nodes[15]?.kind, .icon)
             XCTAssertEqual(state.nodes[2]?.eventMaskLo, extraMask)
         }
 
-        // Unknown element kind 36 must be refused atomically
+        // Unknown element kind 37 must be refused atomically
         var bad = Data()
         func putBad(_ v: UInt32) {
             var le = v.littleEndian
             withUnsafeBytes(of: &le) { bad.append(contentsOf: $0) }
         }
         for w in [WeltProtocolConstants.magic, 1, 2, 0, 1, 32, 64, 0] as [UInt32] { putBad(w) }
-        for w in [1, 99, 1, 36, 0, 0, 0, 0] as [UInt32] { putBad(w) }
+        for w in [1, 99, 1, 37, 0, 0, 0, 0] as [UInt32] { putBad(w) }
         if case .failure(let err) = state.applyBuffer(bad) {
             XCTAssertEqual(err.code, "UNKNOWN_ELEMENT_KIND")
         } else {
-            XCTFail("Expected UNKNOWN_ELEMENT_KIND for kind 36")
+            XCTFail("Expected UNKNOWN_ELEMENT_KIND for kind 37")
         }
     }
 
@@ -73,3 +74,20 @@ final class ElementsExtTests: XCTestCase {
         XCTAssertTrue(WeltCanvasCommand.parseList(json: "{not valid").isEmpty)
     }
 }
+
+#if canImport(UIKit)
+import UIKit
+extension ElementsExtTests {
+    @MainActor func testSymbolKeepsRotation() throws {
+        let s = Screen()
+        s.send(.props(1, ["name":.string("chevron.right"),"rotation":.int32(90)],create:.icon),.insert(1))
+        let image = try XCTUnwrap(s.view() as? UIImageView)
+        XCTAssertNotNil(image.image)
+        XCTAssertFalse(image.isAccessibilityElement)
+        s.send(.props(1,["weight":.string("bold")]))
+        XCTAssertEqual(image.transform.b,1,accuracy:0.001)
+        s.send(.props(1,["name":.string("no.such.welt.symbol")]))
+        XCTAssertNil(image.image)
+    }
+}
+#endif

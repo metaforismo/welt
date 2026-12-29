@@ -227,6 +227,7 @@ function resolveStyle(tag: string, style: WeltStyleObject, parent: Resolved | un
     }
   }
   const font = parent?.text.fontSize;
+  if (tag === "summary") delete input.transitionDuration;
   const output = cssToNative(input, {
     dark: env.colorScheme === "dark", rootFontSize: 17 * (env.fontScale || 1),
     fontSize: typeof font === "number" ? font : 17, color: parent?.text.color ?? "label",
@@ -247,6 +248,10 @@ function resolveStyle(tag: string, style: WeltStyleObject, parent: Resolved | un
 
 function declarations(tag: string, props: Props): WeltStyleObject {
   const result = { ...htmlMapping(tag,props)?.defaultStyle };
+  if (tag === "welt-icon") {
+    result.width = result.height = Number(props.size) || 13;
+    if (typeof props.color === "string") result.color = props.color;
+  }
   if (props.dir === "rtl" || props.dir === "ltr") result.direction = props.dir;
   if ((tag === "td" || tag === "th") && typeof props.colSpan === "number") {
     result.flexGrow = Math.max(1, Math.trunc(props.colSpan));

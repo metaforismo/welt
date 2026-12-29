@@ -76,6 +76,7 @@ const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
   "welt-progressview": WireElementKind.ProgressView,
   "welt-colorpicker": WireElementKind.ColorPicker,
   "welt-sharelink": WireElementKind.ShareLink,
+  "welt-icon": WireElementKind.Icon,
   "welt-gauge": WireElementKind.Gauge,
 };
 
@@ -571,8 +572,8 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     console.warn(`WELT_HTML ${location} ${message}`);
   }
 
-  function ornament(container: NativeContainer, node: NativeNodeInstance, text: string, trailing = false) {
-    const rtl = !trailing && styles.output(node)?.direction === "rtl";
+  function ornament(container: NativeContainer, node: NativeNodeInstance, text: string) {
+    const rtl = styles.output(node)?.direction === "rtl";
     if (node.ornamentText === text && node.markerRTL === rtl) return;
     node.markerRTL = rtl;
     const b = ensureBuilder(container);
@@ -588,14 +589,12 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     if (!node.ornament) {
       const handle = node.ornament = container.pool.alloc();
       b.create(handle, WireElementKind.Text, { accessibilityHidden: true });
-      b.insert(handle, node.handle, trailing ? WIRE_INDEX_APPEND : 0);
+      b.insert(handle, node.handle, 0);
     }
     b.setStyle(
       node.ornament,
       compileStyleObject(
-        trailing
-          ? { color: "secondaryLabel", marginLeft: "auto" }
-          : { width: 24, textAlign: rtl ? "left" : "right", flexShrink: 0 },
+        { width: 24, textAlign: rtl ? "left" : "right", flexShrink: 0 },
       ),
     );
     b.setText(node.ornament, text, false);
@@ -705,7 +704,16 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       }
     }
     describe(container,summary,summary === node.fallback ? "Details" : contentLabel(summary),open ? "expanded" : "collapsed");
-    ornament(container,summary,open ? "⌄" : "›",true);
+    const b = ensureBuilder(container);
+    const duration = (summary.props.style as WeltStyleObject | undefined)?.transitionDuration;
+    const match = /^(\d*\.?\d+)(ms|s)$/.exec(String(duration));
+    const props = { rotation: open ? 90 : 0, duration: match ? Number(match[1]) / (match[2] === "ms" ? 1000 : 1) : 0.25 };
+    if (!summary.ornament) {
+      const icon = summary.ornament = container.pool.alloc();
+      b.create(icon,WireElementKind.Icon,{ name:"chevron.right",size:13,weight:"semibold", ...props });
+      b.setStyle(icon,compileStyleObject({ color:"secondaryLabel",width:16,height:20,marginLeft:"auto",alignSelf:"center" }));
+      b.insert(icon,summary.handle,WIRE_INDEX_APPEND);
+    } else b.updateProps(summary.ornament,props);
     summary.toggle = () => {
       if (node.props.open == null) {
         node.expanded = !open;

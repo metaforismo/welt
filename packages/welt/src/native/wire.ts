@@ -59,6 +59,7 @@ export const WireElementKind = {
   ColorPicker: 33,
   ShareLink: 34,
   Gauge: 35,
+  Icon: 36,
 } as const;
 
 export type WireElementKindValue = (typeof WireElementKind)[keyof typeof WireElementKind];

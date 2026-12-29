@@ -753,6 +753,7 @@ public final class WeltViewTree {
             v = WeltColorPicker()
         case .shareLink:
             v = WeltShareLinkButton()
+        case .icon: v = WeltSymbolView()
         case .gauge:
             v = WeltGaugeView()
         default:
@@ -1122,7 +1123,7 @@ public final class WeltViewTree {
             }
 
             let hasTransformStyle = styles[65] != nil || styles[66] != nil || styles[67] != nil || styles[68] != nil || styles[69] != nil
-            if hasTransformStyle || allowCwhtAnimation || view.transform != .identity {
+            if node.kind != .icon, hasTransformStyle || allowCwhtAnimation || view.transform != .identity {
                 let sx = Double(styles[65]?.floatValue ?? 1)
                 let sy = Double(styles[66]?.floatValue ?? 1)
                 let tx = Double(styles[67]?.floatValue ?? 0)
@@ -1443,6 +1444,13 @@ public final class WeltViewTree {
                     text: stringProp(node, "text"),
                     subject: stringProp(node, "subject")
                 )
+            }
+        case .icon:
+            if let icon = view as? WeltSymbolView {
+                icon.tintColor = WeltColorResolver.resolve(styles[43]) ?? .secondaryLabel
+                icon.configure(stringProp(node,"name") ?? "", size: doubleProp(node,"size") ?? 13,
+                    weight: stringProp(node,"weight"), rotation: doubleProp(node,"rotation") ?? 0,
+                    duration: doubleProp(node,"duration") ?? 0.25)
             }
         case .gauge:
             if let gv = view as? WeltGaugeView {
@@ -2144,6 +2152,7 @@ public final class WeltViewTree {
         case .progressView: return "ProgressView"
         case .colorPicker: return "ColorPicker"
         case .shareLink: return "ShareLink"
+        case .icon: return "Icon"
         case .gauge: return "Gauge"
         }
     }

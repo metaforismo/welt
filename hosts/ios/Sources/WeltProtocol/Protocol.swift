@@ -64,6 +64,7 @@ public enum WeltElementKind: UInt32, Sendable {
     case colorPicker = 33
     case shareLink = 34
     case gauge = 35
+    case icon = 36
 }
 
 public enum WeltStyleValueTag: UInt8, Sendable {

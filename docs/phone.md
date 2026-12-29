@@ -127,3 +127,5 @@ The phone plays `<video controls src={movieURL} />` with system controls and `<a
 Use `const response = await fetch(url, { signal: AbortSignal.timeout(5000) })` to limit a request. Read chunks with `for await (const bytes of response.body) { console.log(bytes.length) }` or read the body once with `text()`, `json()`, `arrayBuffer()` or `blob()`. The phone accepts binary bodies and multipart forms. A server that sends page data in pieces uses `Content-Type: application/x-ndjson` and `X-Content-Type-Options: nosniff`.
 
 VoiceOver finds headings by level and treats page headers, navigation, main content, sidebars, search and footers as landmarks. For example, `<nav aria-label="Collections"><h2>Albums</h2></nav>` names the landmark and keeps its heading reachable. An unlabeled navigation or main region adds no spoken label.
+
+A disclosure such as `<details><summary style={{ transitionDuration: "200ms" }}>More</summary>Notes</details>` turns a system chevron as it opens. Reduce Motion removes the turn animation. Hosts without symbols omit the decoration.

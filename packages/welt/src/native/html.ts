@@ -32,6 +32,7 @@ export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
   br: { htmlTag: "br", kind: WireElementKind.Text, note: "Line break" },
   div: { htmlTag: "div", kind: WireElementKind.View, note: "Container UIView" },
   section: { htmlTag: "section", kind: WireElementKind.View, note: "Section container UIView" },
+  search: { htmlTag: "search", kind: WireElementKind.View, defaultRole: "search", note: "Search landmark" },
   main: { htmlTag: "main", kind: WireElementKind.View, defaultRole: "main", note: "Main content container" },
   article: { htmlTag: "article", defaultRole: "article", kind: WireElementKind.View, note: "Article container" },
   header: { htmlTag: "header", kind: WireElementKind.View, defaultRole: "banner", note: "Header container" },
@@ -873,7 +874,7 @@ export function mediaProps(tag: string, p: Props, out: Props) {
 }
 
 export const roles = new Set(
-  "button link heading img checkbox switch radio tab tablist list listitem table row cell alert status progressbar slider search dialog none presentation".split(
+  "button link heading img checkbox switch radio tab tablist list listitem table row cell alert status progressbar slider search banner navigation main contentinfo complementary dialog none presentation".split(
     " ",
   ),
 );
@@ -901,6 +902,7 @@ export function accessibility(tag: string, p: Props, out: Props) {
     } else out.accessibilityRole = role === "heading" ? "header" : role === "img" ? "image" : role;
   }
   if (p["aria-level"] != null) out.accessibilityLevel = Number(p["aria-level"]);
+  else if (/^h[1-6]$/.test(tag)) out.accessibilityLevel = Number(tag[1]);
   for (const name in states) {
     const v = p["aria-" + name];
     if (v == null) continue;

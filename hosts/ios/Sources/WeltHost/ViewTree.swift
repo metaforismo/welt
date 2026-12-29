@@ -1529,6 +1529,15 @@ public final class WeltViewTree {
         let label = stringProp(node, "accessibilityLabel")
         view.accessibilityIdentifier = stringProp(node, "testID")
         view.isAccessibilityElement = boolProp(node, "accessible") ?? (label != nil || previous.element)
+        if node.kind == .view {
+            switch role {
+            case "banner", "navigation", "main", "contentinfo", "complementary", "search":
+                // Keep the children reachable when VoiceOver names the landmark.
+                view.accessibilityContainerType = .landmark
+                view.isAccessibilityElement = false
+            default: view.accessibilityContainerType = .none
+            }
+        }
         view.accessibilityHint = stringProp(node, "accessibilityHint")
         view.accessibilityLanguage = stringProp(node, "accessibilityLanguage")
         view.accessibilityViewIsModal = boolProp(node, "accessibilityViewIsModal") == true
@@ -1544,7 +1553,7 @@ public final class WeltViewTree {
         case "image": traits.insert(.image)
         case "text": traits.insert(.staticText)
         case "adjustable", "slider": traits.insert(.adjustable)
-        case "search": traits.insert(.searchField)
+        case "search" where node.kind != .view: traits.insert(.searchField)
         case "checkbox", "radio", "switch":
             traits.insert(.button)
             if #available(iOS 17, *) { traits.insert(.toggleButton) }

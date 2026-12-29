@@ -220,3 +220,15 @@ for (const [now, min, max, text, expected] of [
   assert.equal(mount(t,page).get("node").props.accessibilityValue, text);
   assert.equal((await screen(t,page)).describe().elements[0].value, expected);
 });
+
+test("HTML headings carry their level to VoiceOver", t => {
+  for (let level=1; level<=6; level++) {
+    const {get} = mount(t,h("h"+level,{id:"heading"},"Title"));
+    assert.equal(get("heading").props.accessibilityLevel,level);
+  }
+});
+test("search is a labeled landmark", t => {
+  const {get} = mount(t,h("search",{id:"find","aria-label":"Library"}));
+  assert.equal(get("find").props.accessibilityRole,"search");
+  assert.equal(get("find").props.accessibilityLabel,"Library");
+});

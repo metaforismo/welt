@@ -1058,6 +1058,7 @@ public final class WeltViewTree {
                                  bottom: CGFloat(max(0, styles[29]?.floatValue ?? 0)),
                                  right: CGFloat(max(0, styles[28]?.floatValue ?? 0)))
         view.weltBorder(edges, color: WeltColorResolver.resolve(styles[44]))
+        if (styles[60]?.floatValue ?? 0) <= 0, view.layer.shadowOpacity > 0 { view.weltShadow(nil, opacity: 0) }
 
         // Visual styles (skip dictionary lookups completely when styles is empty)
         if !styles.isEmpty {
@@ -1105,13 +1106,12 @@ public final class WeltViewTree {
                 view.layer.zPosition = CGFloat(z)
             }
             if let shadowOp = styles[60]?.floatValue, shadowOp > 0 {
-                view.layer.shadowOpacity = shadowOp
                 view.layer.shadowRadius = CGFloat(styles[61]?.floatValue ?? 4)
                 view.layer.shadowOffset = CGSize(
                     width: CGFloat(styles[62]?.floatValue ?? 0),
                     height: CGFloat(styles[63]?.floatValue ?? 2)
                 )
-                view.layer.shadowColor = (WeltColorResolver.resolve(styles[59]) ?? .black).cgColor
+                view.weltShadow(WeltColorResolver.resolve(styles[59]) ?? .black, opacity: shadowOp)
             }
             if let tint = WeltColorResolver.resolve(styles[64]) {
                 view.tintColor = tint
@@ -1785,6 +1785,7 @@ public final class WeltViewTree {
                 entry.view.frame = rect
             }
             entry.view.weltLayoutBorder()
+            entry.view.weltLayoutShadow()
             if entry.isScroll, let sv = entry.view as? WeltScrollView {
                 let contentSz = layoutEngine.contentSize(for: entry.lid)
                 let cw = max(rect.width, contentSz.width)

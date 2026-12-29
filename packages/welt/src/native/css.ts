@@ -235,11 +235,32 @@ const table: Record<string,Parser> = {
   },
   boxShadow(v,c) {
     if (v === "none") return {shadowOpacity:0};
-    const p = parts(String(v));
-    // The host defaults to (0, 2) and the wire cannot set an offset.
-    if (p.length !== 4 || length(p[0]!,c,"left") !== 0 || length(p[1]!,c,"top") !== 2) return;
-    const color = colour(p[3]!,c);
-    if (color !== undefined) return {shadowColor:color,shadowOpacity:1,shadowRadius:length(p[2]!,c,"shadowRadius")/2};
+    const list = parts(String(v),",");
+    if (!list.length) return;
+    let best, radius = -1, distance = 0, spread = false;
+    for (const item of list) {
+      const p = parts(item);
+      if (p.includes("inset")) continue;
+      let ink = colour(p[0]!,c);
+      if (ink != null) p.shift();
+      else {
+        ink = colour(p[p.length-1]!,c);
+        if (ink != null) p.pop();
+      }
+      if (p.length < 2 || p.length > 4) return;
+      const [x=0,y=0,blur=0,grow=0] = p.map(n=>length(n,c,"shadowRadius"));
+      if (![x,y,blur,grow].every(Number.isFinite) || blur < 0) return;
+      const d = Math.abs(x)+Math.abs(y);
+      if (blur > radius || (blur === radius && d > distance)) {
+        best = {shadowColor:ink ?? colour("currentColor",c),shadowOpacity:1,shadowRadius:blur/2,shadowOffsetX:x,shadowOffsetY:y};
+        radius = blur;
+        distance = d;
+        spread = grow !== 0;
+      }
+    }
+    const skipped = list.length - Number(!!best);
+    if (skipped || spread) c.onUnknown("boxShadow: "+skipped+" shadows omitted"+(spread?", spread ignored":""));
+    return best ?? {shadowOpacity:0};
   },
   aspectRatio(v) {
     const p = String(v).split("/");
@@ -327,5 +348,6 @@ export function cssToNative(style: WeltStyleObject, context: Context): WeltStyle
     if (result) Object.assign(out,result);
     else context.onUnknown(key);
   }
+  if (out.overflow === "hidden" && Number(out.shadowOpacity)>0) c.onUnknown("a clipped view shows no shadow on the phone");
   return out;
 }

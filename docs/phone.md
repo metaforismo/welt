@@ -55,6 +55,8 @@ A controlled dialog stays open when `onCancel` calls `preventDefault()`. Set `op
 
 Pickers and menus size to their contents. An empty compact date or time field shows a prompt until you choose a value.
 
+A view with `style={{ boxShadow: "1px 3px 8px #0003" }}` casts a rounded shadow on its background. Without a background the shadow follows the content. The phone draws the outer shadow with the largest blur, then the largest total offset. It ignores spread and inset shadows. Clipping hides the shadow.
+
 Phone borders support physical and logical sides. All sides share the first color, and dotted or dashed lines appear solid.
 
 A range such as `<div role="slider" aria-valuenow={3} aria-valuemin={1} aria-valuemax={5} />` reads as 50%. Set `aria-valuetext` to supply the spoken words.

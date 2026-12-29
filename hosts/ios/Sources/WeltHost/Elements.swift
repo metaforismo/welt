@@ -81,11 +81,13 @@ public final class WeltContainerView: UIView, WeltNodeView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         weltLayoutBorder()
+        weltLayoutShadow()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         weltLayoutBorder()
+        weltLayoutShadow()
     }
 
     public func configureEvents(mask: UInt32) {
@@ -242,6 +244,7 @@ public final class WeltTextView: UILabel, WeltNodeView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         weltLayoutBorder()
+        weltLayoutShadow()
         if let tv = selectableView, !tv.isHidden {
             tv.frame = bounds
         }

@@ -463,9 +463,11 @@ export function compileStyleObject(style: WeltStyleObject | undefined | null): W
         if (Number.isFinite(n)) set({ propId: 60, tag: 5, value: n });
         break;
       }
+      case "shadowOffsetX":
+      case "shadowOffsetY":
       case "shadowRadius": {
         const n = Number(raw);
-        if (Number.isFinite(n)) set({ propId: 61, tag: 1, value: n });
+        if (Number.isFinite(n)) set({ propId: k === "shadowRadius" ? 61 : k === "shadowOffsetX" ? 62 : 63, tag: 1, value: n });
         break;
       }
       case "tintColor": set(parseColorRecord(64, raw)); break;

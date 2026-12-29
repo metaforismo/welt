@@ -40,7 +40,7 @@ const cases = [
   [{ color:"currentColor" },{ color:"#456" }],
   [{ color:"#abc",borderColor:"currentColor" },{ color:"#abc",borderColor:"#abc" }],
   [{ border:"2px solid #123" },{ borderWidth:2,borderColor:"#123" }],
-  [{ boxShadow:"0 2px 8px #000" },{ shadowColor:"#000",shadowOpacity:1,shadowRadius:4 }],
+  [{ boxShadow:"0 2px 8px #000" },{ shadowColor:"#000",shadowOpacity:1,shadowRadius:4,shadowOffsetX:0,shadowOffsetY:2 }],
   [{ transform:"translate(1rem, 3px) rotate(0.5turn) scale(2)" },{translateX:17,translateY:3,rotateDeg:180,scaleX:2,scaleY:2}],
   [{ aspectRatio:"16 / 9" },{aspectRatio:16/9}],
   [{ fontFamily:"system-ui, sans-serif" },{fontFamily:"system-ui"}],
@@ -72,7 +72,7 @@ test("Chrome canvas sRGB reference bytes, tolerance one channel step", () => {
 
 test("unsupported values drop and report promptly", () => {
   for (const [name,value] of [["width","calc("],["color","url(x)"],["height",NaN],["padding",""],
-    ["width","(".repeat(10000)],["foo",2],["left","10%"],["boxShadow","0 0 red, 1px 2px blue"],
+    ["width","(".repeat(10000)],["foo",2],["left","10%"],["boxShadow","1px"],["boxShadow","red"],
     ["transform","skew(90deg)"],["display","grid"],["objectFit","cover"],["color","rgb(1 2)"]]) {
     const reports = [];
     const start = performance.now();

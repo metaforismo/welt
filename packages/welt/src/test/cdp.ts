@@ -691,6 +691,23 @@ function signalBrowserTree(child: ChildProcess, sig: NodeJS.Signals): void {
   }
 }
 
+/**
+ * Closes the browser when this process ends without a chance to do it (a killed test run, a closed terminal).
+ * Without it every interrupted run leaves an invisible browser behind.
+ */
+function guardBrowser(browserPid: number, profileDir: string): void {
+  if (process.platform === "win32") return;
+  const script =
+    'while kill -0 "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do sleep 1; done; ' +
+    'if kill -0 "$2" 2>/dev/null; then kill -TERM -- "-$2"; sleep 2; kill -KILL -- "-$2" 2>/dev/null; rm -rf "$3"; fi';
+  const guard = spawn("/bin/sh", ["-c", script, "welt-browser-guard", String(process.pid), String(browserPid), profileDir], {
+    stdio: "ignore",
+    detached: true,
+  });
+  guard.on("error", () => {});
+  guard.unref();
+}
+
 async function stopBrowserAndCleanProfile(
   child: ChildProcess | null,
   profileDir: string | null,
@@ -759,6 +776,8 @@ export async function launchCdpBrowser(opts?: {
     ],
     { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" },
   );
+
+  if (child.pid) guardBrowser(child.pid, profileDir);
 
   const wsUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
     let stderr = "";

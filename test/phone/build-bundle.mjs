@@ -1,133 +1,34 @@
-import { existsSync, mkdirSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(__dirname, "../..");
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, "../..");
+const bundler = pathToFileURL(resolve(repoRoot, "packages/welt/dist/native/bundle.js")).href;
 
-export function resolvePhoneNodePaths() {
-  const fromEnv = (process.env.NODE_PATH ?? "")
-    .split(":")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const candidates = [
-    resolve(repoRoot, "node_modules"),
-    process.env.WELT_NODE_MODULES,
-    ...fromEnv,
-    resolve(process.cwd(), "packages/react-native/node_modules"),
-  ];
-  const seen = new Set();
-  const out = [];
-  for (const p of candidates) {
-    if (!p || seen.has(p)) continue;
-    if (existsSync(p)) {
-      seen.add(p);
-      out.push(p);
-    }
-  }
-  return out;
+/** Runs the same bundler as `welt run ios`, and waits for it, so that a test can stay a plain script. */
+function bundle(options) {
+  mkdirSync(dirname(options.outFile), { recursive: true });
+  const code = `import { bundlePhone } from ${JSON.stringify(bundler)};
+const { bytes } = await bundlePhone(${JSON.stringify({ root: repoRoot, ...options })});
+console.log(bytes);`;
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: repoRoot, encoding: "utf8" });
+  if (res.status !== 0) throw new Error(`The phone bundle failed:\n${res.stderr || res.stdout || res.error}`);
+  return Number(res.stdout.trim().split("\n").at(-1));
 }
 
+/** A module for a test that runs on this computer. */
 export function bundleNodeRunner(entry, outfile) {
-  mkdirSync(dirname(outfile), { recursive: true });
-  const nodePaths = resolvePhoneNodePaths();
-  const singleReact = resolve(repoRoot, "node_modules/react");
-  const esbuildBin = nodePaths.map((p) => resolve(p, ".bin/esbuild")).find((b) => existsSync(b));
-
-  if (esbuildBin) {
-    const res = spawnSync(
-      esbuildBin,
-      [
-        entry,
-        "--bundle",
-        "--format=esm",
-        "--platform=node",
-        "--jsx=automatic",
-        `--alias:react=${singleReact}`,
-        `--outfile=${outfile}`,
-      ],
-      {
-        encoding: "utf8",
-        env: { ...process.env, NODE_PATH: nodePaths.join(":") },
-      },
-    );
-    if (res.status !== 0) {
-      throw new Error(`esbuild failed:\n${res.stderr || res.stdout}`);
-    }
-    return outfile;
-  }
-
-  const res = spawnSync(
-    "bun",
-    ["build", entry, "--outfile", outfile, "--target", "node", "--format", "esm"],
-    {
-      encoding: "utf8",
-      env: { ...process.env, NODE_PATH: nodePaths.join(":") },
-    },
-  );
-  if (res.status !== 0) {
-    throw new Error(`bun build failed:\n${res.stderr || res.stdout}`);
-  }
+  bundle({ entry, outFile: outfile, target: "node" });
   return outfile;
 }
 
+/** The one script a phone app runs. */
 export function buildPhoneBundle(opts = {}) {
-  const entry = resolve(opts.entry ?? resolve(__dirname, "app/entry.tsx"));
-  const outfile = resolve(opts.outfile ?? resolve(__dirname, "dist/bundle.js"));
-  const minify = Boolean(opts.minify);
-  const envMode = minify ? "production" : "development";
-
-  mkdirSync(dirname(outfile), { recursive: true });
-
-  const nodePaths = resolvePhoneNodePaths();
-  const esbuildBin = nodePaths.map((p) => resolve(p, ".bin/esbuild")).find((b) => existsSync(b));
-
-  if (esbuildBin) {
-    const singleReact = resolve(repoRoot, "node_modules/react");
-    const args = [
-      entry,
-      "--bundle",
-      "--format=iife",
-      "--platform=browser",
-      "--target=safari16",
-      "--jsx=automatic",
-      `--alias:react=${singleReact}`,
-      `--define:process.env.NODE_ENV=${JSON.stringify(envMode)}`,
-      `--outfile=${outfile}`,
-    ];
-    if (minify) args.push("--minify");
-    const res = spawnSync(esbuildBin, args, {
-      encoding: "utf8",
-      env: { ...process.env, NODE_PATH: nodePaths.join(":") },
-    });
-    if (res.status !== 0) {
-      throw new Error(`esbuild failed:\n${res.stderr || res.stdout}`);
-    }
-    return { outfile, bytes: statSync(outfile).size };
-  }
-
-  const args = [
-    "build",
-    entry,
-    "--outfile",
-    outfile,
-    "--target",
-    "browser",
-    "--format",
-    "iife",
-    "--define",
-    `process.env.NODE_ENV=${JSON.stringify(envMode)}`,
-  ];
-  if (minify) args.push("--minify");
-  const res = spawnSync("bun", args, {
-    encoding: "utf8",
-    env: { ...process.env, NODE_PATH: nodePaths.join(":") },
-  });
-  if (res.status !== 0) {
-    throw new Error(`bun build failed:\n${res.stderr || res.stdout}`);
-  }
-  return { outfile, bytes: statSync(outfile).size };
+  const outfile = resolve(opts.outfile ?? resolve(here, "dist/bundle.js"));
+  const entry = resolve(opts.entry ?? resolve(here, "app/entry.tsx"));
+  return { outfile, bytes: bundle({ entry, outFile: outfile, minify: Boolean(opts.minify) }) };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

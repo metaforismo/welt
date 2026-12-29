@@ -1,0 +1,58 @@
+import { statSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
+import { createSwiftVitePlugin } from "./swift-bridge.js";
+
+export interface PhoneBundleOptions {
+  /** File that starts the app. */
+  readonly entry: string;
+  /** Where the single script is written. */
+  readonly outFile: string;
+  readonly minify?: boolean;
+  /** `phone` is one script for the app. `node` is a module for a test that runs on this computer. */
+  readonly target?: "phone" | "node";
+  /** Folder where packages are looked for. Default: the folder of the entry. */
+  readonly root?: string;
+}
+
+/**
+ * Makes the one script a phone app runs. It uses the Vite that every Welt project already has, so there
+ * is no second bundler to install, and the phone and the website read a file in the same way.
+ */
+export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFile: string; bytes: number }> {
+  const { build } = await import("vite");
+  const entry = resolve(options.entry);
+  const outFile = resolve(options.outFile);
+  const node = options.target === "node";
+  const mode = options.minify ? "production" : "development";
+
+  await build({
+    configFile: false,
+    envFile: false,
+    publicDir: false,
+    root: options.root ? resolve(options.root) : dirname(entry),
+    mode,
+    logLevel: "error",
+    plugins: [createSwiftVitePlugin()],
+    // One React, also when the entry lies outside the project that has it.
+    resolve: { dedupe: ["react", "react-reconciler", "scheduler"] },
+    define: node ? {} : { "process.env.NODE_ENV": JSON.stringify(mode) },
+    ...(node ? { ssr: { noExternal: true as const, target: "node" as const } } : {}),
+    build: {
+      outDir: dirname(outFile),
+      emptyOutDir: false,
+      copyPublicDir: false,
+      minify: options.minify ?? false,
+      sourcemap: false,
+      reportCompressedSize: false,
+      ...(node
+        ? { ssr: entry, target: "node20" }
+        : { target: "safari16", lib: { entry, formats: ["iife" as const], name: "WeltApp", fileName: () => basename(outFile) } }),
+      rolldownOptions: {
+        output: node
+          ? { format: "es" as const, entryFileNames: basename(outFile), codeSplitting: false }
+          : { codeSplitting: false },
+      },
+    },
+  });
+  return { outFile, bytes: statSync(outFile).size };
+}

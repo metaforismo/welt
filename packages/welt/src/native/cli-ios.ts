@@ -7,6 +7,7 @@ import {
   type IosPermissionsConfig,
   type SourceFileInput,
 } from "../device/permissions.js";
+import { bundlePhone } from "./bundle.js";
 import { createDevServer, type DevServerHandle } from "./dev-server.js";
 
 function escapePlistXml(value: string): string {
@@ -129,28 +130,6 @@ function resolveBootedOrNamedSimulator(requested?: string): string {
   return iphone.udid;
 }
 
-function buildJsBundle(entryPath: string, outPath: string): void {
-  mkdirSync(dirname(outPath), { recursive: true });
-  // Use bun build if available (fast, zero-config JSX/TSX/React bundling)
-  const bunCheck = spawnSync("which", ["bun"], { encoding: "utf8" });
-  if (bunCheck.status === 0) {
-    runChecked("bun", [
-      "build",
-      entryPath,
-      "--outfile",
-      outPath,
-      "--target",
-      "browser",
-      "--format",
-      "iife",
-      "--define",
-      'process.env.NODE_ENV="development"',
-    ]);
-    return;
-  }
-  throw new Error("No JS bundler found (install bun or pass a prebuilt --bundle <path>).");
-}
-
 export function parseRunIosArgs(argv: readonly string[]): RunIosOptions {
   const opts: Record<string, unknown> = {};
   for (let i = 0; i < argv.length; i++) {
@@ -198,7 +177,7 @@ export async function runIosCommand(argvOrOptions: readonly string[] | RunIosOpt
   if (opts.bundle) {
     copyFileSync(resolve(opts.bundle), bundleDest);
   } else if (opts.entry) {
-    buildJsBundle(resolve(opts.entry), bundleDest);
+    await bundlePhone({ entry: opts.entry, outFile: bundleDest });
   } else if (!existsSync(bundleDest)) {
     writeFileSync(bundleDest, "console.log('Welt iOS bundle ready');\n", "utf8");
   }

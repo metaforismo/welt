@@ -278,9 +278,18 @@ test("site/ builds with Welt static adapter, ships zero JS on doc pages, support
       })()`);
 
       const csrfText = await page.evaluate(`document.querySelector("main").innerText`);
+      const guideCount = readdirSync(DOCS_DIR).filter((f) => f.endsWith(".md")).length;
+      const errorCount = readdirSync(join(DOCS_DIR, "errors")).filter((f) =>
+        /^WELT_(?:ERR|WARN)_.*\.md$/.test(f),
+      ).length;
+      const expectedTotal = guideCount + errorCount;
       assert.ok(csrfText.includes("WELT_ERR_CSRF"), "Offline search should find WELT_ERR_CSRF");
       assert.ok(csrfText.includes("Sessions and middleware"), "Offline search should also find sessions guide mentioning WELT_ERR_CSRF");
-      assert.match(csrfText, /Showing [1-4] of 94/, `Expected narrowed offline results, got: ${csrfText.slice(0, 320)}`);
+      assert.match(
+        csrfText,
+        new RegExp(`Showing [1-4] of ${expectedTotal}\\b`),
+        `Expected narrowed offline results out of ${expectedTotal}, got: ${csrfText.slice(0, 320)}`,
+      );
 
       // Filter to Guides and search for "IndexedDB"
       await page.evaluate(`(() => {

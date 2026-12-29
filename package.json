@@ -8,11 +8,12 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace=welt && npm run build --workspace=create-welt",
+    "build": "npm run build --workspace=@welt/protocol && npm run build --workspace=welt && npm run build --workspace=create-welt",
     "typecheck": "tsc --noEmit",
     "test:web": "node --test test/web/*.test.mjs",
     "test:web:browser": "node --test test/web/browser.e2e.mjs",
     "test:shop": "node --test examples/shop/test/shop.test.mjs",
+    "test:phone": "node --test packages/protocol/test/protocol.test.mjs test/phone/fast-refresh.test.mjs test/phone/simulator.test.mjs",
     "bench:web:size": "node bench/web/size.mjs",
     "bench:web:zero-js": "node bench/web/zero-js.mjs",
     "bench:web:build": "node bench/web/build.mjs",
@@ -25,6 +26,7 @@
     "@types/react-dom": "^19.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-reconciler": "^0.34.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   },

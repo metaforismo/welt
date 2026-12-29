@@ -54,11 +54,11 @@ export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
   code: { htmlTag: "code", kind: WireElementKind.Text, defaultStyle: { fontFamily: "monospace" }, note: "Monospace code" },
   pre: { htmlTag: "pre", kind: WireElementKind.Text, defaultStyle: { fontFamily: "monospace" }, note: "Preformatted monospace" },
   a: { htmlTag: "a", defaultStyle: { textDecoration: "underline" }, kind: WireElementKind.Text, defaultRole: "link", note: "Hyperlink text" },
-  picture: { htmlTag:"picture", kind:WireElementKind.View, note:"Responsive image" },
-  source: { htmlTag:"source", kind:WireElementKind.View, note:"Image candidate" },
-  figcaption: { htmlTag:"figcaption", kind:WireElementKind.Text, textStyle:"footnote", defaultStyle:{fontSize:13,color:"secondaryLabel"}, note:"Figure caption" },
-  video: { htmlTag:"video", kind:WireElementKind.Video, note:"Video player" },
-  audio: { htmlTag:"audio", kind:WireElementKind.Video, defaultStyle:{height:44,flexDirection:"row",alignItems:"center"}, note:"Audio player" },
+  picture: { htmlTag: "picture", kind: WireElementKind.View, note: "Responsive image" },
+  source: { htmlTag: "source", kind: WireElementKind.View, note: "Image candidate" },
+  figcaption: { htmlTag: "figcaption", kind: WireElementKind.Text, textStyle: "footnote", defaultStyle: { fontSize: 13, color: "secondaryLabel" }, note: "Figure caption" },
+  video: { htmlTag: "video", kind: WireElementKind.Video, note: "Video player" },
+  audio: { htmlTag: "audio", kind: WireElementKind.Video, defaultStyle: { height: 44, flexDirection: "row", alignItems: "center" }, note: "Audio player" },
   img: { htmlTag: "img", kind: WireElementKind.Image, defaultRole: "image", note: "Native UIImageView" },
   button: { htmlTag: "button", kind: WireElementKind.Button, defaultRole: "button", note: "Native UIButton" },
   input: { htmlTag: "input", kind: WireElementKind.TextField, note: "Maps by type: checkbox->Switch, range->Slider, date/time->DatePicker, else TextField" },
@@ -78,8 +78,8 @@ export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
   td: { htmlTag: "td", kind: WireElementKind.View, defaultRole: "cell", defaultStyle: { flexGrow: 1, flexBasis: 0 }, note: "HTML td" },
   dl: { htmlTag: "dl", kind: WireElementKind.View, note: "HTML dl" },
   dt: { htmlTag: "dt", kind: WireElementKind.Text, defaultStyle: { fontWeight: 600 }, note: "HTML dt" },
-  dd: { htmlTag: "dd", kind: WireElementKind.View, defaultStyle: { marginLeft: 16 }, note: "HTML dd" },
-  blockquote: { htmlTag: "blockquote", kind: WireElementKind.View, defaultStyle: { paddingLeft: 16, borderLeftWidth: 3, borderColor: "separator" }, note: "HTML blockquote" },
+  dd: { htmlTag: "dd", kind: WireElementKind.View, defaultStyle: { marginInlineStart: 16 }, note: "HTML dd" },
+  blockquote: { htmlTag: "blockquote", kind: WireElementKind.View, defaultStyle: { paddingInlineStart: 16, borderColor: "separator" }, note: "HTML blockquote" },
   hr: { htmlTag: "hr", kind: WireElementKind.View, defaultRole: "separator", defaultStyle: { marginVertical: 8, backgroundColor: "separator" }, note: "HTML hr" },
   time: { htmlTag: "time", kind: WireElementKind.Text, note: "HTML time" },
   output: { htmlTag: "output", kind: WireElementKind.Text, defaultRole: "status", note: "HTML output" },
@@ -197,7 +197,6 @@ const inheritedKeys = Object.keys(initial);
 const controls = new Set(["button", "input", "textarea", "select"]);
 
 interface Resolved {
-  mirror: boolean;
   epoch: number;
   text: WeltStyleObject;
   width?: number;
@@ -212,7 +211,7 @@ function pixels(value: WeltStyleObject[string], base?: number) {
 }
 
 function resolveStyle(tag: string, style: WeltStyleObject, parent: Resolved | undefined,
-  env: NativeEnvironment, epoch: number, dir: unknown, warn: (name: string) => void): Resolved {
+  env: NativeEnvironment, epoch: number, warn: (name: string) => void): Resolved {
   const html = !tag.startsWith("welt-");
   const control = controls.has(tag);
   const input = tag === "hr" ? { height: 1 / env.window.scale, ...style } as WeltStyleObject : { ...style };
@@ -239,24 +238,15 @@ function resolveStyle(tag: string, style: WeltStyleObject, parent: Resolved | un
     if (output[key] != null) text[key] = output[key];
     if (box && key !== "direction") delete output[key];
   }
-  // Layout reverses the row itself. Physical edge styles and text alignment still need mirroring.
-  // CSS direction alone preserves explicit physical alignment. HTML dir mirrors the subtree.
-  const mirror = html && output.direction === "rtl" && (dir === "rtl" || (dir == null && !!parent?.mirror));
-  if (mirror) {
-    const left=output.paddingLeft, right=output.paddingRight;
-    delete output.paddingLeft;
-    delete output.paddingRight;
-    if (left!=null) output.paddingRight=left;
-    if (right!=null) output.paddingLeft=right;
-    if (!box && output.textAlign!=="center") output.textAlign=output.textAlign==="right"?"left":"right";
-  }
+  if (tag === "blockquote") output[output.direction === "rtl" ? "borderRightWidth" : "borderLeftWidth"] ??= 3;
+  if (html && !box && output.direction === "rtl") output.textAlign ??= "right";
   if (typeof output.width === "string" || typeof output.height === "string") dependencies |= StyleDependency.Parent;
-  return { mirror, epoch, text, output, dependencies, width: pixels(output.width,parent?.width), height: pixels(output.height,parent?.height) };
+  return { epoch, text, output, dependencies, width: pixels(output.width,parent?.width), height: pixels(output.height,parent?.height) };
 }
 
 function declarations(tag: string, props: Props): WeltStyleObject {
   const result = { ...htmlMapping(tag,props)?.defaultStyle };
-  if (props.dir==="rtl" || props.dir==="ltr") result.direction=props.dir;
+  if (props.dir === "rtl" || props.dir === "ltr") result.direction = props.dir;
   if ((tag === "td" || tag === "th") && typeof props.colSpan === "number") {
     result.flexGrow = Math.max(1, Math.trunc(props.colSpan));
   }
@@ -265,16 +255,16 @@ function declarations(tag: string, props: Props): WeltStyleObject {
   if (Array.isArray(raw)) {
     for (const item of raw.flat(4)) if (item && typeof item === "object") Object.assign(result,item);
   } else if (raw && typeof raw === "object") Object.assign(result,raw);
-  if (tag==="img" || tag==="video") {
+  if (tag === "img" || tag === "video") {
     delete result.objectFit;
-    const w=Number(props.width), h=Number(props.height);
-    if(w>0 && h>0) {
-      result.aspectRatio ??= w/h;
-      if(typeof result.width==="number") result.height ??= result.width*h/w;
-      else if(typeof result.height==="number") result.width ??= result.height*w/h;
+    const w = Number(props.width), h = Number(props.height);
+    if (w > 0 && h > 0) {
+      result.aspectRatio ??= w / h;
+      if (typeof result.width === "number") result.height ??= result.width * h / w;
+      else if (typeof result.height === "number") result.width ??= result.height * w / h;
     }
-    if(w>0 && result.width==null) result.width=w;
-    if(h>0 && result.height==null && !(w>0 && typeof result.width==="string")) result.height=h;
+    if (w > 0 && result.width == null) result.width = w;
+    if (h > 0 && result.height == null && !(w > 0 && typeof result.width === "string")) result.height = h;
   }
   if (tag === "ul" || tag === "ol") {
     for (const key of ["listStyle", "listStyleType", "list-style"]) if (result[key] === "none") delete result[key];
@@ -292,7 +282,7 @@ export class PhoneStyles {
 
   private convert(tag: string, props: Props, parent: Resolved | undefined, env: NativeEnvironment,
     epoch: number, fiber?: HostFiber) {
-    const result = resolveStyle(tag, declarations(tag,props), parent, env, epoch, props.dir, name => {
+    const result = resolveStyle(tag, declarations(tag,props), parent, env, epoch, name => {
       if (!env.isDev) return;
       const location = sourceLocation(fiber);
       const key = "css:" + location.split(":")[0] + ":" + name;
@@ -352,7 +342,7 @@ export class PhoneStyles {
       const next = this.convert(node.tag,node.props,parent ? this.mounted.get(parent) : undefined,
         env,epoch,changed.get(node));
       this.mounted.set(node,next);
-      if (!native && (before.mirror !== next.mirror || before.width !== next.width || before.height !== next.height ||
+      if (!native && (before.width !== next.width || before.height !== next.height ||
         inheritedKeys.some(key => before.text[key] !== next.text[key]))) propagated.add(node);
       if (JSON.stringify(before.output) !== JSON.stringify(next.output)) send(node,next.output);
     }
@@ -461,7 +451,7 @@ export function inputKind(p: Props) {
   return { kind, defaultRole };
 }
 export function invisible(tag: string, p: Props) {
-  return tag==="source" || (tag==="audio" && !p.controls) || !!p.hidden || (tag === "input" && ["file", "hidden"].includes(inputType(p)));
+  return tag === "source" || (tag === "audio" && !p.controls) || !!p.hidden || (tag === "input" && ["file", "hidden"].includes(inputType(p)));
 }
 export function controlProps(tag: string, p: Props, out: Props) {
   if (tag === "input") {
@@ -731,7 +721,11 @@ export function fieldEvent(n: Node, name: string, data: Props, roots: Node[], se
   } else n.handlers.get(name)?.(eventFor(n, data));
 }
 
-export function syncForms(container: import("./renderer.js").NativeContainer, send: Send, press: (n: Node) => void) {
+export function syncForms(
+  container: import("./renderer.js").NativeContainer,
+  send: Send,
+  press: (n: Node) => void,
+) {
   if (!container.formsDirty) return;
   container.formsDirty = false;
   if (!container.formCount) return;

@@ -18,7 +18,28 @@ import {
 } from "./wire.js";
 
 import { StyleDependency } from "./css.js";
-import { accessibility, roles, resolveNames, imageSource, mediaProps, inputKind, invisible, controlProps, syncForms, fieldEvent, semanticProps, sourceLocation, listRows, contentLabel, PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
+import {
+  accessibility,
+  roles,
+  resolveNames,
+  imageSource,
+  mediaProps,
+  inputKind,
+  invisible,
+  controlProps,
+  syncForms,
+  fieldEvent,
+  semanticProps,
+  sourceLocation,
+  listRows,
+  contentLabel,
+  PhoneStyles,
+  htmlMapping,
+  reportUnsupported,
+  registerLink,
+  click,
+  type HostFiber,
+} from "./html.js";
 export { HTML_ELEMENT_TABLE, type HtmlNativeMapping } from "./html.js";
 
 const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
@@ -115,7 +136,11 @@ export function setNativeEnvironment(next: Partial<NativeEnvironment>): void {
   };
   const flags = (previous.colorScheme !== currentEnv.colorScheme ? StyleDependency.Appearance : 0) |
     (previous.fontScale !== currentEnv.fontScale ? StyleDependency.TextSize : 0);
-  if (flags || previous.window.width!==currentEnv.window.width || previous.window.scale!==currentEnv.window.scale) {
+  if (
+    flags ||
+    previous.window.width !== currentEnv.window.width ||
+    previous.window.scale !== currentEnv.window.scale
+  ) {
     styleEpoch++;
     for (const container of activeContainers) styleRefresh.get(container)?.(flags);
   }
@@ -256,6 +281,11 @@ export interface NativeContainer {
   readonly pool: SlotPool;
   readonly liveBySlot: Map<number, NativeNodeInstance>;
   readonly rootChildren: NativeNodeInstance[];
+  structureVisits: number;
+  structures: Map<string, Set<NativeNodeInstance>>;
+  pending: Set<NativeNodeInstance>;
+  ids: Map<string, NativeNodeInstance>;
+  readers: Map<string, Set<NativeNodeInstance>>;
   formCount: number;
   formVisits: number;
   formsDirty: boolean;
@@ -264,7 +294,7 @@ export interface NativeContainer {
   lastError: NativeCommitError | null;
 }
 
-const formTags = new Set(["input","button","textarea","select","label","fieldset"]);
+const formTags = new Set(["input", "button", "textarea", "select", "label", "fieldset"]);
 
 function formMutation(container: NativeContainer, parent: NativeNodeInstance | null, delta = 0) {
   if (!container.formCount && !delta) return;
@@ -332,10 +362,10 @@ function extractWireProps(
       out[k] = v;
     }
   }
-  mediaProps(type,props,out);
+  mediaProps(type, props, out);
   controlProps(type,props,out);
   semanticProps(type, props, out);
-  accessibility(type,props,out);
+  accessibility(type, props, out);
   return out;
 }
 
@@ -372,7 +402,7 @@ function tableParent(node: NativeNodeInstance) {
 }
 
 function eventBits(type: string, props: Record<string, unknown>, bits: number, inline: boolean) {
-  if (type==="video" || type==="audio") return bits | WireEventBit.action | WireEventBit.error;
+  if (type === "video" || type === "audio") return bits | WireEventBit.action | WireEventBit.error;
   if (type === "label") return bits | WireEventBit.press;
   if (type === "input" || type === "textarea" || type === "select") {
     const kind = type === "input" ? inputKind(props).kind : undefined;
@@ -431,10 +461,55 @@ function foldSpaces(parent: NativeNodeInstance, b: WireCommitBuilder) {
   }
 }
 
+function references(node: NativeNodeInstance) {
+  return node.props["aria-labelledby"] || node.props["aria-describedby"];
+}
+
+function invalidateId(container: NativeContainer, id: string) {
+  for (const reader of container.readers.get(id) ?? []) container.pending.add(reader);
+}
+
+function indexStructure(container: NativeContainer, node: NativeNodeInstance, mount: boolean) {
+  const members = container.structures.get(node.tag);
+  if (mount) members?.add(node);
+  else members?.delete(node);
+  if (node.props.id != null) {
+    const id = String(node.props.id);
+    if (mount) container.ids.set(id, node);
+    else if (container.ids.get(id) === node) container.ids.delete(id);
+    invalidateId(container, id);
+  }
+  if (references(node)) {
+    for (const key of ["aria-labelledby", "aria-describedby"]) {
+      if (!node.props[key]) continue;
+      for (const id of String(node.props[key]).trim().split(/\s+/)) {
+        const readers = container.readers.get(id) ?? new Set();
+        if (mount) readers.add(node);
+        else readers.delete(node);
+        if (readers.size) container.readers.set(id, readers);
+        else container.readers.delete(id);
+      }
+    }
+  }
+  if (!mount) container.pending.delete(node);
+  else if (members || references(node) || node.referenceLabel || node.referenceHint) container.pending.add(node);
+}
+
+function touch(container: NativeContainer, node: NativeNodeInstance | null) {
+  for (let p = node; p; p = p.parent) {
+    if (container.structures.get(p.tag)?.has(p) || references(p)) container.pending.add(p);
+    if (p.props.id != null) invalidateId(container, String(p.props.id));
+    if (p.tag === "picture") {
+      for (const child of p.children) if (child.tag === "img") container.pending.add(child);
+    }
+  }
+}
+
 function retireSubtree(container: NativeContainer, node: NativeNodeInstance): void {
   const stack: NativeNodeInstance[] = [node];
   while (stack.length > 0) {
     const cur = stack.pop()!;
+    indexStructure(container, cur, false);
     cur.player?.dispose();
     if (cur.column) container.pool.retire(cur.column);
     if (cur.ornament) container.pool.retire(cur.ornament);
@@ -507,8 +582,14 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       b.create(handle, WireElementKind.Text, { accessibilityHidden: true });
       b.insert(handle, node.handle, trailing ? WIRE_INDEX_APPEND : 0);
     }
-    b.setStyle(node.ornament, compileStyleObject(trailing ? { color: "secondaryLabel", marginLeft: "auto" } :
-      { width: 24, textAlign: rtl ? "left" : "right", flexShrink: 0 }));
+    b.setStyle(
+      node.ornament,
+      compileStyleObject(
+        trailing
+          ? { color: "secondaryLabel", marginLeft: "auto" }
+          : { width: 24, textAlign: rtl ? "left" : "right", flexShrink: 0 },
+      ),
+    );
     b.setText(node.ornament, text, false);
   }
 
@@ -553,9 +634,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       node.ornament = node.column = undefined;
       node.ornamentText = node.label = node.value = undefined;
       if (node.formCount) container.formsDirty = true;
+      indexStructure(container, node, false);
       node.player?.dispose();
-      node.referenceLabel=node.referenceHint=undefined;
-      node.imageSource=undefined;
+      node.referenceLabel = node.referenceHint = undefined;
+      node.imageSource = undefined;
       node.fieldPatch = undefined;
       node.deferred = true;
       node.folded = false;
@@ -582,6 +664,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     if (!node.omitted && !tableParent(parent)) b.insert(node.handle,parent.column ?? parent.handle,index);
     if (node.formCount) container.formsDirty = true;
     node.deferred = false;
+    indexStructure(container, node, true);
     dirty(node);
   }
 
@@ -618,6 +701,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     summary.toggle = () => {
       if (node.props.open == null) {
         node.expanded = !open;
+        container.pending.add(node);
         syncStructures(container);
         flush(container);
       }
@@ -640,7 +724,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     const existing = new Set(previous);
     let first = true;
     for (const [i, row] of ordered.entries()) {
-      if (row.deferred) reveal(container,row,table,i);
+      if (row.deferred) {
+        reveal(container, row, table, i);
+        revealChildren(container, row, true);
+      }
       if (previous[i] !== row.handle) {
         const b = ensureBuilder(container);
         if (existing.has(row.handle)) b.move(row.handle,table.handle,i);
@@ -665,47 +752,53 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     return ordered;
   }
 
-  function syncImage(container:NativeContainer,node:NativeNodeInstance) {
-    const source=imageSource(node,currentEnv);
-    if(node.imageSource!==source) {
-      node.imageSource=source;
-      ensureBuilder(container).updateProps(node.handle,{source});
+  function syncImage(container: NativeContainer, node: NativeNodeInstance) {
+    const source = imageSource(node, currentEnv);
+    if (node.imageSource !== source) {
+      node.imageSource = source;
+      ensureBuilder(container).updateProps(node.handle, { source });
+    }
+  }
+
+  function revealChildren(container: NativeContainer, node: NativeNodeInstance, open: boolean) {
+    const stack = [node];
+    while (stack.length) {
+      const parent = stack.pop()!;
+      let index = parent.fallback ? 1 : 0;
+      for (const child of parent.children) {
+        if (parent === node && !open && child.tag !== "summary") continue;
+        if (child.deferred) reveal(container, child, parent, index);
+        if (!child.omitted && !child.folded) index++;
+        if (!["select", "details", "table"].includes(child.tag)) stack.push(child);
+      }
     }
   }
 
   function syncStructures(container: NativeContainer) {
-    const ids=new Map<string,NativeNodeInstance>();
-    const references:NativeNodeInstance[]=[];
-    const stack = container.rootChildren.slice();
-    while (stack.length) {
-      const node = stack.pop()!;
-      if (node.props.id!=null) ids.set(String(node.props.id),node);
-      if (node.props["aria-labelledby"] || node.props["aria-describedby"] ||
-          node.referenceLabel!=null || node.referenceHint!=null) references.push(node);
-      if (node.tag==="img") syncImage(container,node);
+    const holders = new Set<NativeNodeInstance>();
+    // A disclosure can mount more structures while the pending set is draining.
+    for (const node of container.pending) {
+      if (node.deferred) continue;
+      container.structureVisits++;
+      if (references(node) || node.referenceLabel || node.referenceHint) holders.add(node);
+      if (node.tag === "img") syncImage(container, node);
       node.player?.sync();
-      if (node.tag === "select") continue;
-      if (node.tag === "table") {
-        for (const row of syncTable(container,node)) stack.push(row);
-        continue;
-      }
-      const show = node.tag !== "details" || disclosure(container,node);
-      let index = node.fallback ? 1 : 0;
-      for (const child of node.children) {
-        if (!show && child.tag !== "summary") continue;
-        if (child.deferred) reveal(container, child, node, index);
-        if (!child.omitted && !child.folded) index++;
-        stack.push(child);
-      }
-      if (node.tag === "ul" || node.tag === "ol") syncList(container,node);
+      if (node.tag === "table") syncTable(container, node);
+      if (node.tag === "ul" || node.tag === "ol") syncList(container, node);
+      if (node.tag !== "details") continue;
+      const open = disclosure(container, node);
+      revealChildren(container, node, open);
     }
-    syncForms(container,(node,props)=>ensureBuilder(container).updateProps(node.handle,props),node=>{
+    container.pending.clear();
+    syncForms(container, (node, props) => ensureBuilder(container).updateProps(node.handle, props), node => {
       if (!(node.eventMask & WireEventBit.press)) {
         node.eventMask |= WireEventBit.press;
-        ensureBuilder(container).registerEvents(node.handle,node.eventMask);
+        ensureBuilder(container).registerEvents(node.handle, node.eventMask);
       }
     });
-    for(const n of references) resolveNames(n,ids,(node,props)=>ensureBuilder(container).updateProps(node.handle,props));
+    for (const n of holders) {
+      resolveNames(n, container.ids, (node, props) => ensureBuilder(container).updateProps(node.handle, props));
+    }
   }
 
   const paragraphs = new Set<NativeNodeInstance>();
@@ -726,7 +819,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       if (!styleRefresh.has(container)) styleRefresh.set(container, flags => {
         const pending = container.builder !== null;
         refresh(container, flags);
-        for (const n of container.liveBySlot.values()) if (n.tag==="img" && !n.deferred) syncImage(container,n);
+        for (const n of container.structures.get("img")!) syncImage(container, n);
         if (!pending) flush(container);
       });
       return { inText: false };
@@ -792,10 +885,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       }
       const style = styles.create(inst, props, currentEnv, styleEpoch, fiber);
       if (!type.startsWith("welt-") && props.role && !roles.has(String(props.role))) {
-        warn(sourceLocation(fiber),"role:"+props.role,"Unsupported role "+props.role);
+        warn(sourceLocation(fiber), "role:" + props.role, "Unsupported role " + props.role);
       }
-      if (type==="img" && props.alt==null) warn(sourceLocation(fiber),"alt","Give img an alt attribute.");
-      if (type==="video" || type==="audio") inst.player=createPlayer(container,inst,flush);
+      if (type === "img" && props.alt == null) warn(sourceLocation(fiber), "alt", "Give img an alt attribute.");
+      if (type === "video" || type === "audio") inst.player = createPlayer(container, inst, flush);
       if (type==="input" && props.type==="file") warn(sourceLocation(fiber),"file","input type=file is unsupported.");
       if (type==="select" && props.multiple) warn(sourceLocation(fiber),"multiple","select multiple is unsupported.");
       if (props.rowSpan != null && (type === "td" || type === "th")) {
@@ -814,6 +907,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       }
 
       container.liveBySlot.set(handle.slot, inst);
+      if (!inst.deferred) indexStructure(container, inst, true);
       if (type === "a") registerLink(inst, fiber);
       return inst;
     },
@@ -858,10 +952,11 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const container = findContainerFor(parent);
       parent.children.push(child);
       if (container) {
-        if (child.parent) formMutation(container,child.parent,-(child.formCount ?? 0));
-        formMutation(container,parent,child.formCount);
+        if (child.parent) formMutation(container, child.parent, -(child.formCount ?? 0));
+        formMutation(container, parent, child.formCount);
       }
       child.parent = parent;
+      if (container) touch(container, parent);
       dirty(parent);
       dirty(parent.parent);
       child.attached = true;
@@ -885,10 +980,11 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       }
       parent.children.push(child);
       if (container) {
-        if (child.parent) formMutation(container,child.parent,-(child.formCount ?? 0));
-        formMutation(container,parent,child.formCount);
+        if (child.parent) formMutation(container, child.parent, -(child.formCount ?? 0));
+        formMutation(container, parent, child.formCount);
       }
       child.parent = parent;
+      if (container) touch(container, parent);
       dirty(parent);
       dirty(parent.parent);
       child.attached = true;
@@ -926,10 +1022,11 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const insertAt = idx >= 0 ? idx : parent.children.length;
       parent.children.splice(insertAt, 0, child);
       if (container) {
-        if (child.parent) formMutation(container,child.parent,-(child.formCount ?? 0));
-        formMutation(container,parent,child.formCount);
+        if (child.parent) formMutation(container, child.parent, -(child.formCount ?? 0));
+        formMutation(container, parent, child.formCount);
       }
       child.parent = parent;
+      if (container) touch(container, parent);
       dirty(parent);
       dirty(parent.parent);
       child.attached = true;
@@ -965,7 +1062,8 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const idx = parent.children.indexOf(child);
       if (idx >= 0) parent.children.splice(idx, 1);
       if (container) {
-        formMutation(container,parent,-(child.formCount ?? 0));
+        touch(container, parent);
+        formMutation(container, parent, -(child.formCount ?? 0));
         if (section(child.tag)) for (const row of child.children) {
           if (!row.deferred) ensureBuilder(container).remove(row.handle,true);
         }
@@ -989,7 +1087,8 @@ export function createHostConfig(): NativeReconcilerHostConfig<
 
       if (formTags.has(type) || type === "option") {
         const keys = new Set([...Object.keys(prevProps), ...Object.keys(nextProps)]);
-        for (const key of keys) if (key !== "children" && prevProps[key] !== nextProps[key]) container.formsDirty = true;
+        for (const key of keys)
+          if (key !== "children" && prevProps[key] !== nextProps[key]) container.formsDirty = true;
       }
       dirty(instance);
       dirty(instance.parent);
@@ -1036,7 +1135,15 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         b.updateProps(instance.handle, diff);
       }
 
-      if (prevProps.style !== nextProps.style || prevProps.colSpan !== nextProps.colSpan || prevProps.rows !== nextProps.rows || prevProps.dir!==nextProps.dir || prevProps.width!==nextProps.width || prevProps.height!==nextProps.height) changed.set(instance, fiber);
+      if (
+        prevProps.style !== nextProps.style ||
+        prevProps.colSpan !== nextProps.colSpan ||
+        prevProps.rows !== nextProps.rows ||
+        prevProps.dir !== nextProps.dir ||
+        prevProps.width !== nextProps.width ||
+        prevProps.height !== nextProps.height
+      )
+        changed.set(instance, fiber);
 
       // Diff selectable text flag
       if (instance.kind === WireElementKind.Text) {
@@ -1049,19 +1156,30 @@ export function createHostConfig(): NativeReconcilerHostConfig<
 
       // Diff event handlers
       const { handlers, mask: bits } = extractHandlers(nextProps);
-      const mask = eventBits(type,nextProps,bits,instance.parent?.kind === WireElementKind.Text) |
+      const mask =
+        eventBits(type, nextProps, bits, instance.parent?.kind === WireElementKind.Text) |
         (type === "button" && instance.activate ? WireEventBit.press : 0);
       instance.handlers = handlers;
       if (mask !== instance.eventMask) {
         instance.eventMask = mask;
         if (!instance.deferred) b.registerEvents(instance.handle, mask);
       }
+      const reindex =
+        prevProps.id !== nextProps.id ||
+        prevProps["aria-labelledby"] !== nextProps["aria-labelledby"] ||
+        prevProps["aria-describedby"] !== nextProps["aria-describedby"];
+      if (reindex && !instance.deferred) indexStructure(container, instance, false);
       instance.props = { ...nextProps };
+      if (reindex && !instance.deferred) indexStructure(container, instance, true);
+      if (hasPropDiff || prevProps.style !== nextProps.style) touch(container, instance);
     },
 
     commitTextUpdate(textInstance, _oldText, newText) {
       const container = findContainerFor(textInstance);
-      if (container) formMutation(container,textInstance.parent);
+      if (container) {
+        formMutation(container, textInstance.parent);
+        touch(container, textInstance.parent);
+      }
       textInstance.text = newText;
       dirty(textInstance.parent);
       dirty(textInstance.parent?.parent ?? null);
@@ -1178,7 +1296,14 @@ export function mountNativeApp(
     pool: new SlotPool(),
     liveBySlot: new Map(),
     rootChildren: [],
-    formCount: 0, formVisits: 0, formsDirty: false,
+    structureVisits: 0,
+    structures: new Map(["table", "ul", "ol", "details", "img", "video", "audio"].map(tag => [tag, new Set()])),
+    pending: new Set(),
+    ids: new Map(),
+    readers: new Map(),
+    formCount: 0,
+    formVisits: 0,
+    formsDirty: false,
     commitSeq: 0,
     builder: null,
     lastError: null,
@@ -1213,8 +1338,8 @@ export function mountNativeApp(
     if (!node || node.handle.gen !== gen) {
       return false; // Refuse stale handle events silently
     }
-    for (let p:NativeNodeInstance|null=node;p;p=p.parent) {
-      if (p.props.inert && ["press","change","submit","focus"].includes(eventName)) return false;
+    for (let p: NativeNodeInstance | null = node; p; p = p.parent) {
+      if (p.props.inert && ["press", "change", "submit", "focus"].includes(eventName)) return false;
     }
     const handler = node.handlers.get(eventName);
     const htmlClick = eventName === "press" && !!htmlMapping(node.tag, node.props);
@@ -1229,8 +1354,8 @@ export function mountNativeApp(
       payload = {};
     }
     const run = (): void => {
-      if (node.player && (eventName==="action" || eventName==="error")) {
-        node.player.receive(eventName==="error"?"error":String(payload.event),payload);
+      if (node.player && (eventName === "action" || eventName === "error")) {
+        node.player.receive(eventName === "error" ? "error" : String(payload.event), payload);
       } else if (dismiss) {
         let prevented = false;
         const event = { currentTarget: node.props, preventDefault() { prevented = true; } };
@@ -1293,100 +1418,155 @@ export function mountNativeApp(
 }
 
 // A player owns its poster or audio controls. They have no React children to reconcile.
-function createPlayer(container:NativeContainer,n:NativeNodeInstance,flush:(c:NativeContainer)=>void) {
-  let paused=!n.props.autoPlay, ended=false, time=0, duration=0, first=false;
-  let previous=n.props;
-  const parts:WireHandle[]=[];
-  function clear(remove:boolean) {
-    for(const h of parts) {
-      if(remove) ensureBuilder(container).remove(h,true);
+function createPlayer(container: NativeContainer, n: NativeNodeInstance, flush: (c: NativeContainer) => void) {
+  let paused = !n.props.autoPlay,
+    ended = false,
+    time = 0,
+    duration = 0,
+    first = false;
+  let previous = n.props;
+  const parts: WireHandle[] = [];
+  function clear(remove: boolean) {
+    for (const h of parts) {
+      if (remove) ensureBuilder(container).remove(h, true);
       container.liveBySlot.delete(h.slot);
       container.pool.retire(h);
     }
-    parts.length=0;
+    parts.length = 0;
   }
-  function part(kind:WireElementKindValue,props:Record<string,unknown>,style:WeltStyleObject) {
-    const b=ensureBuilder(container), h=container.pool.alloc();
+  function part(kind: WireElementKindValue, props: Record<string, unknown>, style: WeltStyleObject) {
+    const b = ensureBuilder(container),
+      h = container.pool.alloc();
     parts.push(h);
-    b.create(h,kind,props);
-    b.setStyle(h,compileStyleObject(style));
-    b.insert(h,n.handle,WIRE_INDEX_APPEND);
+    b.create(h, kind, props);
+    b.setStyle(h, compileStyleObject(style));
+    b.insert(h, n.handle, WIRE_INDEX_APPEND);
     return h;
   }
-  function draw(seek=false) {
-    const b=ensureBuilder(container);
-    b.updateProps(n.handle,{paused,currentTime:time,...(seek?{seekTo:time}:{}),accessibilityValue:(paused?"paused ":"playing ")+time});
-    if(n.tag==="video") {
-      if(first || !n.props.poster) clear(true);
-      else if(!parts.length) part(WireElementKind.Image,{source:n.props.poster,resizeMode:"contain",accessibilityHidden:true},
-        {position:"absolute",top:0,left:0,width:"100%",height:"100%"});
+  function draw(seek = false) {
+    const b = ensureBuilder(container);
+    b.updateProps(n.handle, {
+      paused,
+      currentTime: time,
+      ...(seek ? { seekTo: time } : {}),
+      accessibilityValue: (paused ? "paused " : "playing ") + time,
+    });
+    if (n.tag === "video") {
+      if (first || !n.props.poster) clear(true);
+      else if (!parts.length)
+        part(
+          WireElementKind.Image,
+          { source: n.props.poster, resizeMode: "contain", accessibilityHidden: true },
+          { position: "absolute", top: 0, left: 0, width: "100%", height: "100%" },
+        );
       return;
     }
-    if(!n.props.controls) return clear(true);
-    if(!parts.length) {
-      const handle=part(WireElementKind.Button,{}, {height:44,width:76});
-      b.registerEvents(handle,WireEventBit.press);
-      container.liveBySlot.set(handle.slot,{handle,kind:WireElementKind.Button,tag:"welt-button",props:{},parent:n,
-        children:[],handlers:new Map([["press",()=>playback(!paused)]]),eventMask:WireEventBit.press,text:"",attached:true});
-      part(WireElementKind.ProgressView,{}, {flexGrow:1});
-      part(WireElementKind.Text,{}, {width:64,textAlign:"right"});
+    if (!n.props.controls) return clear(true);
+    if (!parts.length) {
+      const handle = part(WireElementKind.Button, {}, { height: 44, width: 76 });
+      b.registerEvents(handle, WireEventBit.press);
+      container.liveBySlot.set(handle.slot, {
+        handle,
+        kind: WireElementKind.Button,
+        tag: "welt-button",
+        props: {},
+        parent: n,
+        children: [],
+        handlers: new Map([["press", () => playback(!paused)]]),
+        eventMask: WireEventBit.press,
+        text: "",
+        attached: true,
+      });
+      part(WireElementKind.ProgressView, {}, { flexGrow: 1 });
+      part(WireElementKind.Text, {}, { width: 64, textAlign: "right" });
     }
-    b.updateProps(parts[0]!,{title:paused?"Play":"Pause"});
-    b.updateProps(parts[1]!,{value:time,total:duration||1});
-    b.setText(parts[2]!,Math.floor(time/60)+":"+String(Math.floor(time%60)).padStart(2,"0"),false);
+    b.updateProps(parts[0]!, { title: paused ? "Play" : "Pause" });
+    b.updateProps(parts[1]!, { value: time, total: duration || 1 });
+    b.setText(parts[2]!, Math.floor(time / 60) + ":" + String(Math.floor(time % 60)).padStart(2, "0"), false);
   }
-  function emit(name:string,data:Record<string,unknown>={}) {
-    const fn=n.props[name];
-    if(typeof fn==="function") fn({...data,target:n,currentTarget:n});
+  function emit(name: string, data: Record<string, unknown> = {}) {
+    const fn = n.props[name];
+    if (typeof fn === "function") fn({ ...data, target: n, currentTarget: n });
   }
-  function active() {return !n.deferred && container.liveBySlot.get(n.handle.slot)===n;}
-  function playback(stop:boolean) {
-    if(!active() || paused===stop) return;
-    paused=stop;
-    if(!stop) ended=false;
+  function active() {
+    return !n.deferred && container.liveBySlot.get(n.handle.slot) === n;
+  }
+  function playback(stop: boolean) {
+    if (!active() || paused === stop) return;
+    paused = stop;
+    if (!stop) ended = false;
     draw();
     flush(container);
-    emit(stop?"onPause":"onPlay");
+    emit(stop ? "onPause" : "onPlay");
   }
-  Object.defineProperties(n,{
-    play:{value:()=>playback(false)}, pause:{value:()=>playback(true)},
-    currentTime:{get:()=>time,set:(v:number)=>{
-      if(!active() || !Number.isFinite(v)) return;
-      time=Math.max(0,Math.min(v,duration||Infinity));
-      ended=false;
-      draw(true);flush(container);
-    }},
-    duration:{get:()=>duration},paused:{get:()=>paused},ended:{get:()=>ended},
+  Object.defineProperties(n, {
+    play: { value: () => playback(false) },
+    pause: { value: () => playback(true) },
+    currentTime: {
+      get: () => time,
+      set: (v: number) => {
+        if (!active() || !Number.isFinite(v)) return;
+        time = Math.max(0, Math.min(v, duration || Infinity));
+        ended = false;
+        draw(true);
+        flush(container);
+      },
+    },
+    duration: { get: () => duration },
+    paused: { get: () => paused },
+    ended: { get: () => ended },
   });
-  let initialized=false;
+  let initialized = false;
   return {
     sync() {
-      if(initialized && previous===n.props) return;
-      if(!initialized || previous.src!==n.props.src) {
-        time=duration=0; first=ended=false;paused=!n.props.autoPlay;
+      if (initialized && previous === n.props) return;
+      if (!initialized || previous.src !== n.props.src) {
+        time = duration = 0;
+        first = ended = false;
+        paused = !n.props.autoPlay;
       }
-      if(previous.autoPlay!==n.props.autoPlay) paused=!n.props.autoPlay;
-      if(previous.poster!==n.props.poster || previous.src!==n.props.src) clear(true);
-      previous=n.props;
-      initialized=true;
+      if (previous.autoPlay !== n.props.autoPlay) paused = !n.props.autoPlay;
+      if (previous.poster !== n.props.poster || previous.src !== n.props.src) clear(true);
+      previous = n.props;
+      initialized = true;
       draw();
     },
-    receive(event:string,data:Record<string,unknown>) {
-      switch(event) {
-        case "play": return playback(false);
-        case "pause": return playback(true);
-        case "firstFrame": first=true;break;
-        case "loadedmetadata": duration=Number(data.duration);emit("onLoadedMetadata",data);break;
-        case "timeupdate": time=Number(data.currentTime);emit("onTimeUpdate",data);break;
-        case "ended":
-          if(n.props.loop) time=0;
-          else {ended=paused=true;emit("onEnded",data);}
+    receive(event: string, data: Record<string, unknown>) {
+      switch (event) {
+        case "play":
+          return playback(false);
+        case "pause":
+          return playback(true);
+        case "firstFrame":
+          first = true;
           break;
-        case "error": emit("onError",data);return;
-        default:return;
+        case "loadedmetadata":
+          duration = Number(data.duration);
+          emit("onLoadedMetadata", data);
+          break;
+        case "timeupdate":
+          time = Number(data.currentTime);
+          emit("onTimeUpdate", data);
+          break;
+        case "ended":
+          if (n.props.loop) time = 0;
+          else {
+            ended = paused = true;
+            emit("onEnded", data);
+          }
+          break;
+        case "error":
+          emit("onError", data);
+          return;
+        default:
+          return;
       }
-      if(active()) draw();
+      if (active()) draw();
     },
-    dispose(){paused=true;initialized=false;clear(false);}
+    dispose() {
+      paused = true;
+      initialized = false;
+      clear(false);
+    },
   };
 }

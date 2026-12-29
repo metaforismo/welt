@@ -7,6 +7,7 @@ export const enum StyleDependency {
 }
 
 interface Context {
+  readonly rtl?: boolean;
   readonly used?: (flag: StyleDependency) => void;
   readonly dark: boolean;
   readonly fontSize: number;
@@ -264,8 +265,20 @@ for (const side of ["Top","Right","Bottom","Left","Horizontal","Vertical"]) {
   names("margin"+side+" padding"+side,(v,c,k)=>({[k]:dimension(v,c,k)}));
   if (side !== "Horizontal" && side !== "Vertical") names("border"+side+"Width",(v,c,k)=>({[k]:length(v,c,k)}));
 }
+for (const prefix of ["padding", "margin", "inset"]) {
+  for (const edge of ["Start", "End"]) {
+    table[prefix + "Inline" + edge] = (value, context) => {
+      const side = (edge === "Start") !== context.rtl ? "Left" : "Right";
+      const key = prefix === "inset" ? side.toLowerCase() : prefix + side;
+      return { [key]: dimension(value, context, key) };
+    };
+  }
+}
 names("flexGrow flexShrink order zIndex opacity shadowOpacity scaleX scaleY rotateDeg",(v,c,k)=>({[k]:number(String(v))}));
 names("display position flexDirection flexWrap justifyContent alignItems alignSelf alignContent overflow fontWeight textAlign",(v,c,k)=>{
+  if (k === "textAlign" && (v === "start" || v === "end")) {
+    return { textAlign: (v === "start") !== c.rtl ? "left" : "right" };
+  }
   if (!Object.hasOwn(Object.prototype,String(v)) && compileStyleObject({[k]:v}).length) return {[k]:v};
 });
 for (const [key,allowed] of Object.entries({
@@ -275,7 +288,7 @@ for (const [key,allowed] of Object.entries({
 
 export function cssToNative(style: WeltStyleObject, context: Context): WeltStyleObject {
   const out: WeltStyleObject = {};
-  const c = {...context};
+  const c = { ...context, rtl: style?.direction === "rtl" };
   function parse(key: string): WeltStyleObject | undefined {
     try {
       const raw = style[key];

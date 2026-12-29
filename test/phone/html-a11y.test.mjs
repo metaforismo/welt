@@ -124,7 +124,7 @@ test("hidden removes branch", async (t) => {
   const s = await screen(t, box({ hidden: true }, h("button", null, "B")));
   assert.deepEqual(s.describe().elements, []);
 });
-test("dir rtl mirrors row, side padding, list marker and text alignment", async (t) => {
+test("dir rtl mirrors rows and markers but keeps physical padding and alignment", async (t) => {
   const page = (dir) =>
     box(
       { dir },
@@ -142,11 +142,11 @@ test("dir rtl mirrors row, side padding, list marker and text alignment", async 
   assert.equal(x("one"), 17);
   assert.equal(x("•"), 0);
   s.update(page("rtl"));
-  assert.equal(x("one"), 393 - 17 - 40);
+  assert.equal(x("one"), 393 - 5 - 40);
   assert.ok(x("one") > x("two"));
   assert.equal(x("•"), 393 - 24);
   const { get } = mount(t, page("rtl"));
-  assert.equal(get("align").inlineStyles.get(57).value, 2);
+  assert.equal(get("align").inlineStyles.get(57).value, 3);
 });
 test("no attributes identical bytes", (t) => {
   const { bytes } = mount(t, h("section", null, h("p", null, "Plain")));
@@ -165,4 +165,48 @@ test("referenced text keeps precedence when fallback changes", (t) => {
   app.update(page("B"));
   assert.equal(get("node").props.accessibilityHint, "Fixed");
   assert.equal(get("node").props.accessibilityLabel, "Fixed");
+});
+
+for (const [name, left, right] of [
+  ["paddingInline", 26, 24], ["marginInline", 22, 20], ["insetInline", 34, 32],
+]) for (const edge of ["Start", "End"]) test(name + edge, t => {
+  const page = dir => box({ dir, style: { [name + edge]: 11 } });
+  const { get, app } = mount(t, page("ltr"));
+  assert.equal(get("node").inlineStyles.get(edge === "Start" ? left : right).value, 11);
+  app.update(page("rtl"));
+  assert.equal(get("node").inlineStyles.get(edge === "Start" ? right : left).value, 11);
+});
+for (const align of ["start", "end"]) test("textAlign " + align, t => {
+  const page = dir => h("p", { id: "p", dir, style: { textAlign: align } }, "A");
+  const { get, app } = mount(t, page("ltr"));
+  assert.equal(get("p").inlineStyles.get(57).value, align === "start" ? 3 : 2);
+  app.update(page("rtl"));
+  assert.equal(get("p").inlineStyles.get(57).value, align === "start" ? 2 : 3);
+});
+
+test("unrelated paragraph changes visit zero structures", t => {
+  const page = (count, label) => box({},
+    Array.from({ length: 1000 }, (_, i) => h("p", { key: i }, i === 77 ? count : "P")),
+    h("ul", null, h("li", null, "A")), h("img", { alt: "A", src: "/a" }),
+    h("p", { id: "label" }, label), h("button", { id: "b", "aria-labelledby": "label" }, "Go"));
+  const { app, get } = mount(t, page("0", "First"));
+  assert.ok(app.container.structureVisits >= 3);
+  app.container.structureVisits = 0;
+  app.update(page("1", "First"));
+  assert.equal(app.container.structureVisits, 0);
+  app.update(page("1", "Second"));
+  assert.equal(get("b").props.accessibilityLabel, "Second");
+  assert.equal(app.container.structureVisits, 1);
+  app.unmount();
+  assert.equal(app.container.ids.size, 0);
+});
+
+test("opening a disclosure registers table descendants and their references", t => {
+  const page = open => h("details", { open }, h("summary", null, "More"),
+    h("table", null, h("tbody", null, h("tr", null, h("td", { id: "cell" }, "Name")))),
+    h("button", { id: "read", "aria-labelledby": "cell" }, "Go"));
+  const { app, get } = mount(t, page(false));
+  app.update(page(true));
+  assert.equal(get("cell").kind, 1);
+  assert.equal(get("read").props.accessibilityLabel, "Name");
 });

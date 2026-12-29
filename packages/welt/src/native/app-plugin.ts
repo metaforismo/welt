@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Plugin } from "vite";
@@ -9,7 +10,11 @@ import { EMPTY_MARKER, platformImport } from "../vite/plugin.js";
 export const PHONE_APP = "virtual:welt/phone-app";
 const resolvedApp = "\0" + PHONE_APP;
 
-export function phoneAppPlugin(root: string): Plugin {
+const runtime = fileURLToPath(new URL("./phone-app.js", import.meta.url));
+const renderer = fileURLToPath(new URL("./renderer.js", import.meta.url));
+const jsx = "\0virtual:welt/phone-jsx";
+
+export function phoneAppPlugin(root: string, node = false): Plugin {
   const files = new Set<string>();
   const base = realpathSync(root);
   return {
@@ -17,6 +22,9 @@ export function phoneAppPlugin(root: string): Plugin {
     enforce: "pre",
     resolveId(id, importer) {
       if (id === PHONE_APP || id === resolve(base, PHONE_APP)) return resolvedApp;
+      if (id === "welt") return runtime;
+      if (importer?.startsWith(base + "/") && /^react\/jsx(-dev)?-runtime$/.test(id)) return jsx;
+      if (node && (id === "react" || id === "react/jsx-runtime")) return { id, external: true };
       if (id === "client-only") return EMPTY_MARKER;
       if (id === "server-only" || (importer?.startsWith(base + "/") && isServerOnlySpecifier(id))) {
         this.error(`[WELT_ERR_SERVER_LEAK] Server-only module "${id}" cannot be imported into client code.`);
@@ -24,6 +32,9 @@ export function phoneAppPlugin(root: string): Plugin {
       return platformImport(id, importer, "ios");
     },
     async load(id) {
+      if (id === jsx)
+        return `export { Fragment } from "react";
+        export { phoneElement as jsx, phoneElement as jsxs, phoneElement as jsxDEV } from ${JSON.stringify(runtime)};`;
       if (id === EMPTY_MARKER) return "export {};";
       if (id !== resolvedApp) return;
       const config = await loadWeltConfig(base);
@@ -48,7 +59,17 @@ export function phoneAppPlugin(root: string): Plugin {
       });
       return `export const tree = ${JSON.stringify(tree)};
         export const modules = {${loaders.join(",\n")}};
-        export const webOnly = ${JSON.stringify(webOnly)};`;
+        export const webOnly = ${JSON.stringify(webOnly)};
+        import { PhoneApp } from ${JSON.stringify(runtime)};
+        export { PhoneApp };
+        ${
+          node
+            ? ""
+            : `import { createElement } from "react";
+        import Reconciler from "react-reconciler";
+        import { mountNativeApp } from ${JSON.stringify(renderer)};
+        globalThis.__weltMountedApp = mountNativeApp(createElement(PhoneApp, {tree, modules, address:"/"}), undefined, Reconciler);`
+        }`;
     },
     transform(code, id) {
       if (files.has(id)) return { code: stripServerExportsFromRoute(code, id).code, map: null };

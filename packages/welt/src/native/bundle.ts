@@ -35,7 +35,7 @@ export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFil
     root: options.app ? resolve(options.app) : options.root ? resolve(options.root) : dirname(entry),
     mode,
     logLevel: "error",
-    plugins: [createSwiftVitePlugin(), plugin?.phoneAppPlugin(options.app!)],
+    plugins: [createSwiftVitePlugin(), plugin?.phoneAppPlugin(options.app!, node)],
     // One React, also when the entry lies outside the project that has it.
     resolve: { dedupe: ["react", "react-reconciler", "scheduler"] },
     define: node ? {} : { "process.env.NODE_ENV": JSON.stringify(mode) },

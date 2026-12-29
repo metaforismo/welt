@@ -1401,6 +1401,14 @@ export async function createSimulatorSession(
   };
 
   const activeTitle = (): string | null => {
+    for (const slot of rootChildren) {
+      const tabs = nodes.get(slot);
+      if (tabs?.kind !== WireElementKind.TabBar) continue;
+      const item = nodes.get(tabs.children[Number(tabs.props.activeTab ?? 0)]!);
+      const stack = nodes.get(item?.children[0] ?? -1);
+      const title = nodes.get(stack?.children.at(-1) ?? -1)?.props.title;
+      if (typeof title === "string") return title;
+    }
     for (const n of nodes.values()) {
       if (n.kind === WireElementKind.NavStack && n.children.length > 0) {
         const top = nodes.get(n.children[n.children.length - 1]!);
@@ -1435,12 +1443,22 @@ export async function createSimulatorSession(
       for (const n of documentOrder()) {
         if (n.visibleOnScreen && n.props["testID"] === target) return n;
       }
+      let fallback: SimNode | null = null;
       for (const n of documentOrder()) {
-        if (!n.visibleOnScreen) continue;
+        // Inline links share their enclosing text view's frame.
+        let owner = n;
+        while (!owner.visibleOnScreen && owner.kind === WireElementKind.Text) {
+          const parent = nodes.get(owner.parentSlot ?? -1);
+          if (!parent || parent.kind !== WireElementKind.Text) break;
+          owner = parent;
+        }
+        if (!owner.visibleOnScreen) continue;
         const label = String(n.props["accessibilityLabel"] ?? n.props["title"] ?? n.props["placeholder"] ?? collectPlainText(n));
-        if (label === target) return n;
+        if (label !== target) continue;
+        if (n.eventMaskLo & 1) return n;
+        fallback ??= n;
       }
-      return null;
+      return fallback;
     }
     let best: SimNode | null = null;
     for (const n of documentOrder()) {
@@ -1464,7 +1482,7 @@ export async function createSimulatorSession(
           n.props["accessibilityLabel"] ??
             n.props["title"] ??
             n.props["placeholder"] ??
-            (n.kind === WireElementKind.Text ? collectPlainText(n) : ""),
+            (n.kind === WireElementKind.Text || n.kind === WireElementKind.Button ? collectPlainText(n) : ""),
         );
         const value = typeof n.props.accessibilityValue === "string" ? n.props.accessibilityValue :
           n.kind === WireElementKind.TextField || n.kind === WireElementKind.TextArea || n.kind === WireElementKind.SearchField
@@ -1704,7 +1722,7 @@ export async function createSimulatorSession(
         const label = String(
           n.props["accessibilityLabel"] ??
             n.props["title"] ??
-            (n.kind === WireElementKind.Text ? collectPlainText(n) : ""),
+            (n.kind === WireElementKind.Text || n.kind === WireElementKind.Button ? collectPlainText(n) : ""),
         );
         out.push({
           slot,

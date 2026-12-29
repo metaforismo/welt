@@ -17,54 +17,8 @@ import {
   type WireHandle,
 } from "./wire.js";
 
-export interface HtmlNativeMapping {
-  readonly htmlTag: string;
-  readonly kind: WireElementKindValue;
-  readonly defaultRole?: string;
-  readonly defaultStyle?: WeltStyleObject;
-  readonly note: string;
-}
-
-/** Documented HTML-to-native UIKit element mapping table. */
-export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
-  div: { htmlTag: "div", kind: WireElementKind.View, note: "Container UIView" },
-  section: { htmlTag: "section", kind: WireElementKind.View, note: "Section container UIView" },
-  main: { htmlTag: "main", kind: WireElementKind.View, defaultRole: "main", note: "Main content container" },
-  article: { htmlTag: "article", kind: WireElementKind.View, note: "Article container" },
-  header: { htmlTag: "header", kind: WireElementKind.View, defaultRole: "banner", note: "Header container" },
-  footer: { htmlTag: "footer", kind: WireElementKind.View, defaultRole: "contentinfo", note: "Footer container" },
-  nav: { htmlTag: "nav", kind: WireElementKind.View, defaultRole: "navigation", note: "Navigation container" },
-  aside: { htmlTag: "aside", kind: WireElementKind.View, note: "Aside container" },
-  form: { htmlTag: "form", kind: WireElementKind.View, note: "Form container" },
-  ul: { htmlTag: "ul", kind: WireElementKind.View, defaultRole: "list", note: "List container" },
-  ol: { htmlTag: "ol", kind: WireElementKind.View, defaultRole: "list", note: "Ordered list container" },
-  li: { htmlTag: "li", kind: WireElementKind.View, note: "List item container" },
-  figure: { htmlTag: "figure", kind: WireElementKind.View, note: "Figure container" },
-  figcaption: { htmlTag: "figcaption", kind: WireElementKind.Text, note: "Caption text" },
-  p: { htmlTag: "p", kind: WireElementKind.Text, note: "Paragraph UILabel" },
-  span: { htmlTag: "span", kind: WireElementKind.Text, note: "Inline text span" },
-  label: { htmlTag: "label", kind: WireElementKind.Text, note: "Label text" },
-  small: { htmlTag: "small", kind: WireElementKind.Text, defaultStyle: { fontSize: 13 }, note: "Small text" },
-  h1: { htmlTag: "h1", kind: WireElementKind.Text, defaultRole: "header", defaultStyle: { fontSize: 28, fontWeight: 700 }, note: "Heading 1" },
-  h2: { htmlTag: "h2", kind: WireElementKind.Text, defaultRole: "header", defaultStyle: { fontSize: 24, fontWeight: 700 }, note: "Heading 2" },
-  h3: { htmlTag: "h3", kind: WireElementKind.Text, defaultRole: "header", defaultStyle: { fontSize: 20, fontWeight: 600 }, note: "Heading 3" },
-  h4: { htmlTag: "h4", kind: WireElementKind.Text, defaultRole: "header", defaultStyle: { fontSize: 18, fontWeight: 600 }, note: "Heading 4" },
-  h5: { htmlTag: "h5", kind: WireElementKind.Text, defaultRole: "header", defaultStyle: { fontSize: 16, fontWeight: 600 }, note: "Heading 5" },
-  h6: { htmlTag: "h6", kind: WireElementKind.Text, defaultRole: "header", defaultStyle: { fontSize: 14, fontWeight: 600 }, note: "Heading 6" },
-  strong: { htmlTag: "strong", kind: WireElementKind.Text, defaultStyle: { fontWeight: 700 }, note: "Bold text" },
-  b: { htmlTag: "b", kind: WireElementKind.Text, defaultStyle: { fontWeight: 700 }, note: "Bold text" },
-  em: { htmlTag: "em", kind: WireElementKind.Text, defaultStyle: { fontStyle: "italic" }, note: "Italic text" },
-  i: { htmlTag: "i", kind: WireElementKind.Text, defaultStyle: { fontStyle: "italic" }, note: "Italic text" },
-  code: { htmlTag: "code", kind: WireElementKind.Text, defaultStyle: { fontFamily: "monospace" }, note: "Monospace code" },
-  pre: { htmlTag: "pre", kind: WireElementKind.Text, defaultStyle: { fontFamily: "monospace" }, note: "Preformatted monospace" },
-  a: { htmlTag: "a", kind: WireElementKind.Text, defaultRole: "link", note: "Hyperlink text" },
-  img: { htmlTag: "img", kind: WireElementKind.Image, defaultRole: "image", note: "Native UIImageView" },
-  button: { htmlTag: "button", kind: WireElementKind.Button, defaultRole: "button", note: "Native UIButton" },
-  input: { htmlTag: "input", kind: WireElementKind.TextField, note: "Maps by type: checkbox->Switch, range->Slider, date/time->DatePicker, else TextField" },
-  textarea: { htmlTag: "textarea", kind: WireElementKind.TextArea, note: "Native UITextView" },
-  select: { htmlTag: "select", kind: WireElementKind.Picker, note: "Native Picker control" },
-  dialog: { htmlTag: "dialog", kind: WireElementKind.Sheet, note: "Native modal Sheet or Alert" },
-};
+import { htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
+export { HTML_ELEMENT_TABLE, type HtmlNativeMapping } from "./html.js";
 
 const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
   "welt-view": WireElementKind.View,
@@ -231,6 +185,8 @@ export interface NativeNodeInstance {
   eventMask: number;
   text: string;
   attached: boolean;
+  omitted?: boolean;
+  folded?: boolean;
 }
 
 class SlotPool {
@@ -286,7 +242,7 @@ function resolveTag(type: string, props: Record<string, unknown>): {
   defaultRole?: string;
   defaultStyle?: WeltStyleObject;
 } {
-  const nativeKind = NATIVE_TAG_KINDS[type];
+  const nativeKind = Object.hasOwn(NATIVE_TAG_KINDS, type) ? NATIVE_TAG_KINDS[type] : undefined;
   if (nativeKind !== undefined) return { kind: nativeKind };
 
   const lower = type.toLowerCase();
@@ -302,11 +258,7 @@ function resolveTag(type: string, props: Record<string, unknown>): {
   if (lower === "dialog" && props["role"] === "alertdialog") {
     return { kind: WireElementKind.Alert };
   }
-  const html = HTML_ELEMENT_TABLE[lower];
-  if (html) {
-    return { kind: html.kind, defaultRole: html.defaultRole, defaultStyle: html.defaultStyle };
-  }
-  return { kind: WireElementKind.View };
+  return htmlMapping(lower, props) ?? { kind: WireElementKind.View };
 }
 
 function extractWireProps(
@@ -315,6 +267,11 @@ function extractWireProps(
   defaultRole?: string,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+  if (!type.startsWith("welt-")) {
+    const mapping = htmlMapping(type, props);
+    if (mapping?.textStyle) out["textStyle"] = mapping.textStyle;
+    if (props.id !== undefined) out["testID"] = String(props.id);
+  }
   if (defaultRole && props["accessibilityRole"] === undefined && props["role"] === undefined) {
     out["accessibilityRole"] = defaultRole;
   }
@@ -378,11 +335,54 @@ function mergeStyle(defaultStyle: WeltStyleObject | undefined, propStyle: unknow
   return merged;
 }
 
+function wireIndex(siblings: NativeNodeInstance[], index: number): number {
+  let count = 0;
+  for (let i = 0; i < index; i++) {
+    const child = siblings[i]!;
+    if (!child.omitted && !child.folded) count++;
+  }
+  return count;
+}
+
+const extendedLeaves = new WeakMap<NativeNodeInstance, NativeNodeInstance[]>();
+
+// Keep separating spaces in the preceding run without changing React's child list.
+function foldSpaces(parent: NativeNodeInstance, b: WireCommitBuilder) {
+  if (parent.kind !== WireElementKind.Text || parent.tag.startsWith("welt-")) return;
+  for (const leaf of extendedLeaves.get(parent) ?? []) {
+    if (leaf.attached) b.setText(leaf.handle, leaf.text, false);
+  }
+  extendedLeaves.delete(parent);
+  let previous: NativeNodeInstance | undefined;
+  for (const [index, child] of parent.children.entries()) {
+    if (child.omitted) continue;
+    const fold = child.tag === "#text" && /^ +$/.test(child.text) &&
+      previous?.kind === WireElementKind.Text && previous.children.length === 1 &&
+      previous.children[0]?.tag === "#text";
+    if (fold && previous) {
+      const leaf = previous.children[0]!;
+      const leaves = extendedLeaves.get(parent) ?? [];
+      leaves.push(leaf);
+      extendedLeaves.set(parent, leaves);
+      b.setText(leaf.handle, leaf.text + child.text, false);
+      previous = undefined;
+      if (!child.folded) b.remove(child.handle, false);
+    } else {
+      if (child.folded) b.insert(child.handle, parent.handle, wireIndex(parent.children, index));
+      previous = child;
+    }
+    child.folded = !!fold;
+  }
+}
+
 function retireSubtree(container: NativeContainer, node: NativeNodeInstance): void {
   const stack: NativeNodeInstance[] = [node];
   while (stack.length > 0) {
     const cur = stack.pop()!;
-    for (const c of cur.children) stack.push(c);
+    for (const c of cur.children) {
+      if (c.omitted || c.folded) ensureBuilder(container).remove(c.handle, true);
+      stack.push(c);
+    }
     container.liveBySlot.delete(cur.handle.slot);
     container.pool.retire(cur.handle);
     cur.parent = null;
@@ -397,6 +397,11 @@ export function createHostConfig(): NativeReconcilerHostConfig<
   { inText: boolean }
 > {
   let updatePriority = 0;
+  const reported = new Set<string>();
+  const paragraphs = new Set<NativeNodeInstance>();
+  function dirty(node: NativeNodeInstance | null) {
+    if (node?.kind === WireElementKind.Text && !node.tag.startsWith("welt-")) paragraphs.add(node);
+  }
 
   return {
     supportsMutation: true,
@@ -412,16 +417,9 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     },
     getChildHostContext(parentCtx, type) {
       const lower = type.toLowerCase();
-      const isText =
-        type === "welt-text" ||
-        lower === "p" ||
-        lower === "span" ||
-        lower === "label" ||
-        lower === "strong" ||
-        lower === "em" ||
-        lower === "code" ||
-        /^h[1-6]$/.test(lower);
-      return { inText: parentCtx.inText || isText };
+      const kind = htmlMapping(lower, {})?.kind;
+      return { inText: type === "welt-text" || type === "welt-button" ||
+        kind === WireElementKind.Text || (parentCtx.inText && !kind) };
     },
     getPublicInstance(inst) {
       return inst;
@@ -431,6 +429,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     },
     resetAfterCommit(container) {
       const b = container.builder;
+      if (b) for (const node of paragraphs) {
+        if (container.liveBySlot.get(node.handle.slot) === node) foldSpaces(node, b);
+      }
+      paragraphs.clear();
       container.builder = null;
       if (!b || b.rowCount === 0) return;
       const bytes = b.finish();
@@ -441,11 +443,14 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       }
     },
 
-    createInstance(type, props, container) {
+    createInstance(type, props, container, context, fiber?: HostFiber) {
+      const unsupported = !Object.hasOwn(NATIVE_TAG_KINDS, type) && !htmlMapping(type, props);
+      if (unsupported) reportUnsupported(type, fiber, currentEnv.isDev, reported);
       const { kind, defaultRole, defaultStyle } = resolveTag(type, props);
       const handle = container.pool.alloc();
       const wireProps = extractWireProps(type, props, defaultRole);
-      const { handlers, mask } = extractHandlers(props);
+      const { handlers, mask: bits } = extractHandlers(props);
+      const mask = type === "a" && props.href && !context.inText ? bits | WireEventBit.press : bits;
       const mergedStyle = mergeStyle(defaultStyle, props["style"]);
       const selectable = Boolean(props["selectable"]);
       const inlineText =
@@ -459,7 +464,9 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         const recs = compileStyleObject(mergedStyle);
         if (recs.length > 0) b.setStyle(handle, recs);
       }
-      if (kind === WireElementKind.Text && selectable) {
+      if (type === "br") {
+        b.setText(handle, "\n", false);
+      } else if (kind === WireElementKind.Text && selectable) {
         b.setText(handle, "", true);
       } else if (kind === WireElementKind.Button && inlineText.length > 0 && wireProps["title"] === undefined) {
         b.updateProps(handle, { title: inlineText });
@@ -472,6 +479,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         handle,
         kind,
         tag: type,
+        omitted: unsupported || Boolean(props.hidden),
         props: { ...props },
         parent: null,
         children: [],
@@ -481,17 +489,19 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         attached: false,
       };
       container.liveBySlot.set(handle.slot, inst);
+      if (type === "a") registerLink(inst, fiber);
       return inst;
     },
 
-    createTextInstance(text, container) {
+    createTextInstance(text, container, context) {
+      const kind = context.inText ? WireElementKind.RawText : WireElementKind.Text;
       const handle = container.pool.alloc();
       const b = ensureBuilder(container);
-      b.create(handle, WireElementKind.RawText);
+      b.create(handle, kind);
       b.setText(handle, text, false);
       const inst: NativeNodeInstance = {
         handle,
-        kind: WireElementKind.RawText,
+        kind,
         tag: "#text",
         props: {},
         parent: null,
@@ -516,7 +526,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const container = findContainerFor(parent);
       parent.children.push(child);
       child.parent = parent;
+      dirty(parent);
+      dirty(parent.parent);
       child.attached = true;
+      if (child.omitted || child.folded) return;
       if (container) {
         ensureBuilder(container).insert(child.handle, parent.handle, WIRE_INDEX_APPEND);
       }
@@ -535,7 +548,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       }
       parent.children.push(child);
       child.parent = parent;
+      dirty(parent);
+      dirty(parent.parent);
       child.attached = true;
+      if (child.omitted || child.folded) return;
       if (container) {
         const b = ensureBuilder(container);
         if (alreadyParented) b.move(child.handle, parent.handle, WIRE_INDEX_APPEND);
@@ -550,6 +566,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       container.rootChildren.push(child);
       child.parent = null;
       child.attached = true;
+      if (child.omitted || child.folded) return;
       const b = ensureBuilder(container);
       if (alreadyAttached) b.move(child.handle, WIRE_ROOT, WIRE_INDEX_APPEND);
       else b.insert(child.handle, WIRE_ROOT, WIRE_INDEX_APPEND);
@@ -566,11 +583,14 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const insertAt = idx >= 0 ? idx : parent.children.length;
       parent.children.splice(insertAt, 0, child);
       child.parent = parent;
+      dirty(parent);
+      dirty(parent.parent);
       child.attached = true;
+      if (child.omitted || child.folded) return;
       if (container) {
         const b = ensureBuilder(container);
-        if (alreadyAttached) b.move(child.handle, parent.handle, insertAt);
-        else b.insert(child.handle, parent.handle, insertAt);
+        if (alreadyAttached) b.move(child.handle, parent.handle, wireIndex(parent.children, insertAt));
+        else b.insert(child.handle, parent.handle, wireIndex(parent.children, insertAt));
       }
     },
 
@@ -583,12 +603,15 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       container.rootChildren.splice(insertAt, 0, child);
       child.parent = null;
       child.attached = true;
+      if (child.omitted || child.folded) return;
       const b = ensureBuilder(container);
-      if (alreadyAttached) b.move(child.handle, WIRE_ROOT, insertAt);
-      else b.insert(child.handle, WIRE_ROOT, insertAt);
+      if (alreadyAttached) b.move(child.handle, WIRE_ROOT, wireIndex(container.rootChildren, insertAt));
+      else b.insert(child.handle, WIRE_ROOT, wireIndex(container.rootChildren, insertAt));
     },
 
     removeChild(parent, child) {
+      dirty(parent);
+      dirty(parent.parent);
       const container = findContainerFor(parent);
       const idx = parent.children.indexOf(child);
       if (idx >= 0) parent.children.splice(idx, 1);
@@ -610,6 +633,15 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       if (!container) return;
       const b = ensureBuilder(container);
       const { defaultRole, defaultStyle } = resolveTag(type, nextProps);
+
+      dirty(instance);
+      dirty(instance.parent);
+      if (htmlMapping(type, nextProps) && !!instance.omitted !== Boolean(nextProps.hidden)) {
+        const siblings = instance.parent?.children ?? container.rootChildren;
+        instance.omitted = Boolean(nextProps.hidden);
+        if (instance.omitted) b.remove(instance.handle, false);
+        else b.insert(instance.handle, instance.parent?.handle ?? WIRE_ROOT, wireIndex(siblings, siblings.indexOf(instance)));
+      }
 
       // Diff non-style props
       const prevWire = extractWireProps(type, prevProps, defaultRole);
@@ -660,7 +692,9 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       }
 
       // Diff event handlers
-      const { handlers, mask } = extractHandlers(nextProps);
+      const { handlers, mask: bits } = extractHandlers(nextProps);
+      const mask = type === "a" && nextProps.href && instance.parent?.kind !== WireElementKind.Text
+        ? bits | WireEventBit.press : bits;
       instance.handlers = handlers;
       if (mask !== instance.eventMask) {
         instance.eventMask = mask;
@@ -672,6 +706,8 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     commitTextUpdate(textInstance, _oldText, newText) {
       const container = findContainerFor(textInstance);
       textInstance.text = newText;
+      dirty(textInstance.parent);
+      dirty(textInstance.parent?.parent ?? null);
       if (container) {
         ensureBuilder(container).setText(textInstance.handle, newText, false);
       }
@@ -820,7 +856,8 @@ export function mountNativeApp(
       return false; // Refuse stale handle events silently
     }
     const handler = node.handlers.get(eventName);
-    if (!handler) return false;
+    const htmlClick = eventName === "press" && !!htmlMapping(node.tag, node.props);
+    if (!handler && !htmlClick) return false;
     let payload: Record<string, unknown> = {};
     try {
       const parsed: unknown = JSON.parse(payloadJSON);
@@ -828,7 +865,10 @@ export function mountNativeApp(
     } catch {
       payload = {};
     }
-    const run = (): void => handler(payload);
+    const run = (): void => {
+      if (htmlClick) click(node, payload);
+      else handler?.(payload);
+    };
     if (reconciler.flushSyncFromReconciler) {
       reconciler.flushSyncFromReconciler(run);
     } else if (reconciler.flushSync) {

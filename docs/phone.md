@@ -1,6 +1,8 @@
 # Phone apps and simulator (`welt/native`)
 
-Welt builds the same React 19 application as a native iOS app using a custom React reconciler, a binary commit protocol (`@welt/protocol`), a clean-room Rust CSS Flexbox layout engine (`crates/layout`), and a Swift UIKit/SwiftUI host (`hosts/ios`).
+Welt builds a React 19 app for iOS using a custom React reconciler, a binary commit protocol (`@welt/protocol`), a clean-room Rust CSS Flexbox layout engine (`crates/layout`), and a Swift UIKit/SwiftUI host (`hosts/ios`).
+
+The pages of `app/` do not run on the phone yet. A phone app has an entry file and screens of its own, and shares its router core, data and plain TypeScript with the website.
 
 ## Architecture
 

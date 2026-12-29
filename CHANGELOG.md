@@ -11,3 +11,5 @@ All notable changes to Welt are documented here.
 - Local data layer (`welt/data`) with typed schemas, checksummed migrations, live queries, SQLite and IndexedDB backends, and LWW sync.
 - Tooling: `welt create`, `welt check`, `welt test`, `welt verify`, `welt describe`, `welt shot`, `welt drive`, and `welt mcp`.
 - Templates (`blank`, `tabs`, `full`), reference shop app (`examples/shop`), task docs, error catalog, and static documentation site (`site/`).
+- Long pages are sent in order, so they can be read without JavaScript and nothing moves while they load.
+- Phone apps are bundled with Vite. Bun is not needed.

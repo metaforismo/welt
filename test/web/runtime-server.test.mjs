@@ -384,3 +384,35 @@ test("middleware short-circuit, redirects, deferred streaming, errors, not-found
   assert.equal(robRes.status, 200);
   assert.match(await robRes.text(), /Sitemap: https:\/\/example\.test\/sitemap\.xml/);
 });
+
+test("a long page is readable without its script, static or not", async () => {
+  // React holds back a finished part of more than 12 kB and lets a script put it in place. A reader without
+  // the script, or a search engine, would get an empty page, and everybody sees the footer jump.
+  const tree = compileFromFiles([
+    { relativePath: "_layout.tsx", file: "app/_layout.tsx" },
+    { relativePath: "long+static.tsx", file: "app/long+static.tsx" },
+    { relativePath: "live+server.tsx", file: "app/live+server.tsx" },
+  ]);
+  const rows = Array.from({ length: 900 }, (_, i) => `Row ${i} of a page that is much longer than one packet`);
+  const Long = () => React.createElement("ul", null, rows.map((row) => React.createElement("li", { key: row }, row)));
+  const modules = {
+    _layout: {
+      default: () => React.createElement("div", null, React.createElement(Outlet, null), React.createElement("footer", null, "The end")),
+    },
+    "long+static": { default: Long },
+    "live+server": { default: Long },
+  };
+  const handler = createRequestHandler({
+    tree,
+    loadModule: async (id) => modules[id],
+    clientEntryScripts: ["/assets/entry-abc.js"],
+    siteUrl: "https://example.test",
+    dev: false,
+    cache: new RevalidationCache(),
+  });
+  for (const path of ["/long", "/live"]) {
+    const html = await (await handler(new Request(`https://example.test${path}`))).text();
+    assert.ok(!/<div hidden(="")? id="S:/.test(html), `${path} hides its content until a script runs`);
+    assert.ok(html.indexOf("Row 899") < html.indexOf("The end"), `${path} sends the footer before the content`);
+  }
+});

@@ -21,7 +21,7 @@ Templates: `blank`, `tabs`, and `full` with sign-in, a SQLite list, an item page
 ## What is in the box
 
 - **The web**: file routes or a `routes.ts`, loaders and actions, forms that work without JavaScript, streaming, static pages with 0 bytes of JavaScript, caching by tag, signed sessions, share images, and adapters for static hosts, Node, Bun, Deno, Vercel, Cloudflare and Docker.
-- **The phone**: the same routes on UIKit through a binary commit protocol and a layout engine in Rust. Swift files can be imported as components. See [the phone guide](docs/phone.md).
+- **The phone**: React on UIKit through a binary commit protocol and a layout engine in Rust, with the same router core. Swift files can be imported as components. Today a phone app has an entry file and screens of its own; running the pages of `app/` on the phone is being built. See [the phone guide](docs/phone.md).
 - **Tests**: `welt test` drives a browser or the phone simulator with the same steps, and a failure prints what was on the screen, the closest label and the line of the test.
 - **Checks**: `welt verify` opens every route in nine profiles and reports cut text, overlaps, missing names, contrast, layout shift and errors, each with its file, line and fix.
 - **Local data**: `welt/data` is SQLite on the server and IndexedDB in the browser, with live queries and offline sync.

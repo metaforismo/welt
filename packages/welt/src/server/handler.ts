@@ -38,6 +38,13 @@ import {
 } from "./security.js";
 import { collectSitemapEntries, generateRobotsTxt, generateSitemapXml } from "./sitemap.js";
 
+/**
+ * What is ready is sent where it belongs. React would otherwise hold back a finished part of more than 12 kB
+ * and move it into place with a script, so a long page would be empty without JavaScript. Parts that are
+ * still waiting for data are streamed later as before.
+ */
+const IN_ORDER = Number.POSITIVE_INFINITY;
+
 export interface LoaderContext {
   readonly request: Request;
   readonly url: URL;
@@ -1135,6 +1142,7 @@ ${scriptTags}
       const ssrStream = await renderToReadableStream(cachedElement, {
         signal: request.signal,
         nonce: templateNonce,
+        progressiveChunkSize: IN_ORDER,
       });
       await ssrStream.allReady;
       const bodyMarkup = await new Response(ssrStream).text();
@@ -1176,6 +1184,7 @@ ${templateScripts}
     const reactStream = await renderToReadableStream(appElement, {
       signal: request.signal,
       nonce,
+      progressiveChunkSize: IN_ORDER,
       onError(err) {
         if (dev) {
           console.error("[welt ssr]", err);

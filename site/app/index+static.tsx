@@ -83,7 +83,7 @@ npx welt check && npx welt test && npx welt verify`}</code>
             <tr>
               <td>Three-route hydrated JS</td>
               <td><code>npm run bench:web:size</code></td>
-              <td>74.88 KB gzip (React 19 baseline 65.75 KB; +9.13 KB Welt)</td>
+              <td>76.99 KB gzip (React 19 alone 65.83 KB, Welt adds 11.16 KB)</td>
               <td>10.62 / 14.72 / 20.52</td>
             </tr>
             <tr>

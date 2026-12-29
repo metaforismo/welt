@@ -567,9 +567,9 @@ export const WELT_ERROR_CATALOG: readonly WeltErrorInfo[] = [
   },
 ];
 
-export const WELT_ERROR_BY_CODE: Readonly<Record<string, WeltErrorInfo>> = Object.fromEntries(
-  WELT_ERROR_CATALOG.map((item) => [item.code, item]),
-);
+// Built inside a call marked pure, so that a page that never asks for it does not carry the catalog.
+export const WELT_ERROR_BY_CODE: Readonly<Record<string, WeltErrorInfo>> = /* @__PURE__ */ (() =>
+  Object.fromEntries(WELT_ERROR_CATALOG.map((item) => [item.code, item])))();
 
 export function getErrorInfo(code: string): WeltErrorInfo | undefined {
   return WELT_ERROR_BY_CODE[code];

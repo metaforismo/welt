@@ -73,7 +73,7 @@ Measured on Apple M3 (darwin arm64), Node v25.8.2, 2026-12-29, load average `10.
 
 | Metric | Command | Measured | Notes |
 | --- | --- | ---: | --- |
-| JavaScript for `/`, three routes | `npm run bench:web:size` | 74.88 KB gzip | Bare React 19.3.1 + `hydrateRoot` alone is 65.75 KB gzip; Welt adds 9.13 KB |
+| JavaScript for `/`, three routes | `npm run bench:web:size` | 76.99 KB gzip | Bare React 19.3.1 + `hydrateRoot` alone is 65.83 KB gzip; Welt adds 11.16 KB |
 | Static page with `client = false` | `npm run bench:web:zero-js` | 0 B | 0 `<script>` tags, 397 B HTML |
 | Build, three routes | `npm run bench:web:build` | 0.278 s | Median of 5 runs (233–300 ms); cold 0.295 s |
 | Save to screen, web, state kept | `npm run bench:web:hmr` | 33.71 ms | Median of 10 saves in Chrome (27.95–38.57 ms), `useState` kept |

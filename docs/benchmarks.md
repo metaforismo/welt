@@ -12,7 +12,7 @@ Every number on this page was measured directly by a script in `bench/` on the m
 
 | Metric | Command | Measured value | Notes and load average (`1m / 5m / 15m`) |
 | --- | --- | --- | --- |
-| Three-route hydrated client JS | `npm run bench:web:size` | `74.88 KB` gzip | Bare `react@19.3.1` + `react-dom/client` is `65.75 KB` gzip; Welt adds `9.13 KB` gzip. Load `10.62 / 14.72 / 20.52`. |
+| Three-route hydrated client JS | `npm run bench:web:size` | `76.99 KB` gzip | Bare `react@19.3.1` + `react-dom/client` is `65.83 KB` gzip; Welt adds `11.16 KB` gzip. A size does not depend on load. |
 | Zero-JS static page (`client = false`) | `npm run bench:web:zero-js` | `0 B` JS (`0` `<script>` tags) | `397 B` HTML response. Load `10.62 / 14.72 / 20.52`. |
 | Production build (3 routes) | `npm run bench:web:build` | `0.278 s` median of 5 (`233–300 ms`) | Cold build `0.295 s`. Load `10.62 / 14.72 / 20.52`. |
 | Save-to-screen HMR in Chrome | `npm run bench:web:hmr` | `33.71 ms` median of 10 (`27.95–38.57 ms`) | Preserves `useState` across edits. Load `10.62 / 14.72 / 20.52`. |

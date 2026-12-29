@@ -525,6 +525,31 @@ public final class WeltTextField: UITextField, UITextFieldDelegate, WeltNodeView
     public var weltGen: UInt32 = 0
     public var weltEmit: WeltEventEmitter?
 
+    var maxLength: Int?
+    var readOnly = false {
+        didSet {
+            guard oldValue != readOnly else { return }
+            inputView = readOnly ? UIView(frame: .zero) : nil
+            if isFirstResponder { reloadInputViews() }
+        }
+    }
+
+    public func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString replacement: String) -> Bool {
+        guard !readOnly else { return false }
+        let current = text ?? ""
+        guard markedTextRange == nil, let prefix = clipped(replacement, keeping: current.utf16.count - range.length) else { return true }
+        if !prefix.isEmpty || range.length > 0 {
+            text = (current as NSString).replacingCharacters(in: range, with: prefix)
+            handleEditingChanged()
+        }
+        return false
+    }
+
+    public override func unmarkText() {
+        super.unmarkText()
+        if clipped(text ?? "") != nil { handleEditingChanged() }
+    }
+
     public var textInsets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
     private var suppressEmit = false
 
@@ -558,7 +583,8 @@ public final class WeltTextField: UITextField, UITextFieldDelegate, WeltNodeView
     }
 
     @objc private func handleEditingChanged() {
-        guard !suppressEmit else { return }
+        guard !suppressEmit, !readOnly else { return }
+        if markedTextRange == nil, let limited = clipped(text ?? "") { text = limited }
         let val = text ?? ""
         if let json = try? JSONSerialization.data(withJSONObject: ["value": val]),
            let str = String(data: json, encoding: .utf8) {
@@ -633,9 +659,28 @@ public final class WeltTextArea: UITextView, UITextViewDelegate, WeltNodeView {
         )
     }
 
+    var maxLength: Int?
+
+    public func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
+        guard isEditable else { return false }
+        let current = text ?? ""
+        guard markedTextRange == nil, let prefix = clipped(replacement, keeping: current.utf16.count - range.length) else { return true }
+        if !prefix.isEmpty || range.length > 0 {
+            applyTextValue((current as NSString).replacingCharacters(in: range, with: prefix))
+            textViewDidChange(self)
+        }
+        return false
+    }
+
+    public override func unmarkText() {
+        super.unmarkText()
+        if clipped(text ?? "") != nil { textViewDidChange(self) }
+    }
+
     public func textViewDidChange(_ textView: UITextView) {
+        guard !suppressEmit, isEditable else { return }
+        if markedTextRange == nil, let limited = clipped(text ?? "") { applyTextValue(limited) }
         placeholderLabel.isHidden = !textView.text.isEmpty
-        guard !suppressEmit else { return }
         if let json = try? JSONSerialization.data(withJSONObject: ["value": textView.text ?? ""]),
            let str = String(data: json, encoding: .utf8) {
             weltEmit?(weltSlot, weltGen, "change", str)

@@ -216,6 +216,19 @@ public final class WeltViewTree {
             let (reconcileMs, hierarchyMs) = reconcileUIKit(after: applied)
             let t2 = CACurrentMediaTime()
             layoutNow()
+            for op in applied.ops {
+                switch op {
+                case .create(let slot, let gen, _, _, let props), .updateProps(let slot, let gen, _, let props):
+                    guard case .bool(let focus) = props["focused"], state.nodes[slot]?.gen == gen,
+                          let field = views[slot] as? WeltInput else { continue }
+                    if focus {
+                        var ancestor: UIView? = field
+                        while let view = ancestor, !view.isHidden { ancestor = view.superview }
+                        if ancestor == nil { field.becomeFirstResponder() }
+                    } else { field.resignFirstResponder() }
+                default: break
+                }
+            }
             let t3 = CACurrentMediaTime()
             lastTiming = WeltCommitTiming(
                 decodeMs: decodeMs,
@@ -1212,21 +1225,7 @@ public final class WeltViewTree {
                     bottom: CGFloat(styles[25]?.floatValue ?? 8),
                     right: CGFloat(styles[24]?.floatValue ?? 12)
                 )
-                switch stringProp(node, "keyboardType") {
-                case "email", "email-address": tf.keyboardType = .emailAddress
-                case "number", "numeric": tf.keyboardType = .numberPad
-                case "decimal": tf.keyboardType = .decimalPad
-                case "url": tf.keyboardType = .URL
-                default: tf.keyboardType = .default
-                }
-                switch stringProp(node, "returnKeyType") {
-                case "done": tf.returnKeyType = .done
-                case "go": tf.returnKeyType = .go
-                case "search": tf.returnKeyType = .search
-                case "send": tf.returnKeyType = .send
-                case "next": tf.returnKeyType = .next
-                default: tf.returnKeyType = .default
-                }
+                tf.readOnly = boolProp(node, "readOnly") == true
             }
         case .textArea:
             if let ta = view as? WeltTextArea {
@@ -1234,7 +1233,8 @@ public final class WeltViewTree {
                 if let val = stringProp(node, "value") {
                     ta.applyTextValue(val)
                 }
-                ta.isEditable = !(boolProp(node, "disabled") ?? false)
+                let editable = boolProp(node, "disabled") != true && boolProp(node, "readOnly") != true
+                if ta.isEditable != editable { ta.isEditable = editable }
                 ta.textColor = WeltColorResolver.resolve(styles[43]) ?? .label
                 let size = CGFloat(styles[51]?.floatValue ?? 16) * traits.fontScale
                 ta.font = .systemFont(ofSize: size)
@@ -1427,6 +1427,12 @@ public final class WeltViewTree {
             }
         default:
             break
+        }
+
+        if let field = view as? WeltInput {
+            field.configureInput(keyboard: stringProp(node, "keyboardType"), caps: stringProp(node, "autocapitalize"),
+                                 correct: boolProp(node, "autocorrect"), content: stringProp(node, "contentType"),
+                                 submit: stringProp(node, "returnKeyType"), limit: intProp(node, "maxLength"))
         }
 
         // Accessibility (name, role, value, state, custom actions) on real UIKit elements

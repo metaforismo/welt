@@ -423,12 +423,22 @@ public final class WeltViewTree {
             views.reserveCapacity(state.nodes.count)
         }
 
+        // Pre-resolve default plain text font once per commit to skip 1,000 NSLock+FontKey lookups
+        let defaultTextFont = WeltCoreTextMeasurer.makeCTFont(
+            size: 16,
+            weight: 400,
+            italic: false,
+            monospace: false,
+            fontScale: traits.fontScale,
+            boldText: traits.boldText
+        ) as UIFont
+
         // Create missing UIKit views / controllers and apply style+props ONLY for touched slots
         if isReset || definedStyleTable {
             for (slot, node) in state.nodes {
                 ensureBackingObject(for: node)
                 if let v = views[slot] {
-                    applyStyleAndProps(node: node, view: v)
+                    applyStyleAndProps(node: node, view: v, defaultTextFont: defaultTextFont)
                 }
             }
         } else {
@@ -436,15 +446,47 @@ public final class WeltViewTree {
                 guard let node = state.nodes[slot] else { continue }
                 ensureBackingObject(for: node)
                 if let v = views[slot] {
-                    applyStyleAndProps(node: node, view: v)
+                    applyStyleAndProps(node: node, view: v, defaultTextFont: defaultTextFont)
                 }
             }
         }
 
         let t1 = CACurrentMediaTime()
 
-        // Rebuild view hierarchy ONLY for dirty containers (or all containers on reset/remove)
-        if isReset || removedAny {
+        // Rebuild view hierarchy ONLY for dirty containers (or all containers on reset/remove).
+        // On reset, attach all child subviews to their detached parents BEFORE attaching rootChildren
+        // to `rootContainerView`, avoiding N separate window-attachment traversals.
+        if isReset {
+            for (_, node) in state.nodes {
+                let kids = node.children
+                guard !kids.isEmpty else { continue }
+                switch node.kind {
+                case .view, .pressable, .scroll, .swiftView, .contextMenu:
+                    guard let parentView = containerTargetView(for: node) else { continue }
+                    for cSlot in kids {
+                        if let childView = views[cSlot] {
+                            parentView.addSubview(childView)
+                        }
+                    }
+                case .navScreen:
+                    if let screenVC = navScreens[node.slot] {
+                        syncSubviews(of: screenVC.contentRoot, childSlots: kids)
+                        configureNavScreen(node: node, vc: screenVC)
+                    }
+                case .sheet:
+                    if let sheetVC = presentedSheets[node.slot] {
+                        syncSubviews(of: sheetVC.contentRoot, childSlots: kids)
+                    }
+                default:
+                    break
+                }
+            }
+            for (slot, screenVC) in navScreens {
+                if let node = state.nodes[slot], node.children.isEmpty {
+                    configureNavScreen(node: node, vc: screenVC)
+                }
+            }
+        } else if removedAny {
             for (_, node) in state.nodes {
                 switch node.kind {
                 case .view, .pressable, .scroll, .swiftView, .contextMenu:
@@ -643,11 +685,14 @@ public final class WeltViewTree {
         if let nv = v as? WeltNodeView {
             nv.weltSlot = node.slot
             nv.weltGen = node.gen
-            nv.weltEmit = { [weak self] slot, gen, event, payload in
-                self?.emitEvent?(slot, gen, event, payload)
+            // Skip allocating event closures for non-interactive plain View/Text nodes with eventMaskLo == 0
+            if node.eventMaskLo != 0 || (node.kind != .view && node.kind != .text && node.kind != .image) {
+                nv.weltEmit = { [weak self] slot, gen, event, payload in
+                    self?.emitEvent?(slot, gen, event, payload)
+                }
             }
         }
-        if let cv = v as? WeltContainerView {
+        if node.kind == .pressable, let cv = v as? WeltContainerView {
             let s = node.slot
             cv.onPressStateChange = { [weak self] pressed in
                 self?.setNodeStateBit(slot: s, bit: WeltCwhtStateBit.press, active: pressed)
@@ -917,7 +962,12 @@ public final class WeltViewTree {
 
     // MARK: - Style, Props, & Accessibility
 
-    private func applyStyleAndProps(node: WeltLiveNode, view: UIView, allowCwhtAnimation: Bool = false) {
+    private func applyStyleAndProps(node: WeltLiveNode, view: UIView, allowCwhtAnimation: Bool = false, defaultTextFont: UIFont? = nil) {
+        if node.eventMaskLo != 0, let nv = view as? WeltNodeView, nv.weltEmit == nil {
+            nv.weltEmit = { [weak self] slot, gen, event, payload in
+                self?.emitEvent?(slot, gen, event, payload)
+            }
+        }
         let resolved = resolvedStyleMap(for: node)
         let styles = resolved.records
         let cwhtEval = resolved.cwhtEval
@@ -1053,27 +1103,32 @@ public final class WeltViewTree {
         switch node.kind {
         case .text:
             if let tv = view as? WeltTextView {
-                let numLines = intProp(node, "numberOfLines") ?? 0
-                let align = textAlignment(from: styles[57]?.uintValue)
+                let numLines = node.props.isEmpty ? 0 : (intProp(node, "numberOfLines") ?? 0)
+                let align: NSTextAlignment = styles.isEmpty ? (traits.isRTL ? .right : .natural) : textAlignment(from: styles[57]?.uintValue)
                 let canUsePlain = !node.selectable
                     && node.children.isEmpty
-                    && styles[55] == nil
-                    && styles[56] == nil
-                    && styles[58] == nil
+                    && (styles.isEmpty || (styles[55] == nil && styles[56] == nil && styles[58] == nil))
                 if canUsePlain {
-                    let fontSize = CGFloat(styles[51]?.floatValue ?? 16)
-                    let fontWeight = Int(styles[52]?.intValue ?? 400)
-                    let isItalic = (styles[53]?.uintValue ?? 0) == 1
-                    let isMono = (styles[54]?.uintValue ?? 0) == 1
-                    let font = WeltCoreTextMeasurer.makeCTFont(
-                        size: fontSize,
-                        weight: fontWeight,
-                        italic: isItalic,
-                        monospace: isMono,
-                        fontScale: traits.fontScale,
-                        boldText: traits.boldText
-                    ) as UIFont
-                    let color = WeltColorResolver.resolve(styles[43]) ?? .label
+                    let font: UIFont
+                    if styles.isEmpty, let df = defaultTextFont {
+                        font = df
+                    } else if styles[51] == nil && styles[52] == nil && styles[53] == nil && styles[54] == nil, let df = defaultTextFont {
+                        font = df
+                    } else {
+                        let fontSize = CGFloat(styles[51]?.floatValue ?? 16)
+                        let fontWeight = Int(styles[52]?.intValue ?? 400)
+                        let isItalic = (styles[53]?.uintValue ?? 0) == 1
+                        let isMono = (styles[54]?.uintValue ?? 0) == 1
+                        font = WeltCoreTextMeasurer.makeCTFont(
+                            size: fontSize,
+                            weight: fontWeight,
+                            italic: isItalic,
+                            monospace: isMono,
+                            fontScale: traits.fontScale,
+                            boldText: traits.boldText
+                        ) as UIFont
+                    }
+                    let color = styles.isEmpty ? UIColor.label : (WeltColorResolver.resolve(styles[43]) ?? .label)
                     tv.updatePlain(text: node.text, font: font, color: color, numberOfLines: numLines, alignment: align)
                 } else {
                     let attr = buildAttributedText(for: node, inheritedStyles: styles)

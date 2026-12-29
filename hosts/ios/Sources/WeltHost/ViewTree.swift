@@ -1,0 +1,1113 @@
+#if canImport(UIKit)
+import CoreText
+import CWeltLayout
+import UIKit
+import WeltProtocol
+
+public struct WeltEnvironmentTraits {
+    public var colorScheme: String = "light"
+    public var fontScale: CGFloat = 1.0
+    public var boldText: Bool = false
+    public var isRTL: Bool = false
+    public var safeArea: UIEdgeInsets = .zero
+    public var keyboardHeight: CGFloat = 0
+}
+
+public struct WeltFrameEntry: Encodable {
+    public let slot: UInt32
+    public let kind: String
+    public let testID: String
+    public let label: String
+    public let x: Double
+    public let y: Double
+    public let width: Double
+    public let height: Double
+}
+
+/// Applies validated Welt protocol commits to real UIKit views and navigation controllers,
+/// runs the Rust CSS Flexbox layout engine with CoreText measurement, and updates frames.
+public final class WeltViewTree {
+    public let state = WeltProtocolState()
+    public let layoutEngine = WeltLayoutEngine()
+    public var emitEvent: WeltEventEmitter?
+    public var traits = WeltEnvironmentTraits()
+
+    public weak var rootContainerView: UIView?
+    public weak var hostViewController: UIViewController?
+
+    private var views: [UInt32: UIView] = [:]
+    private var navStacks: [UInt32: WeltNavStackController] = [:]
+    private var navScreens: [UInt32: WeltScreenViewController] = [:]
+    private var tabBars: [UInt32: WeltTabBarController] = [:]
+    private var tabWrappers: [UInt32: UIViewController] = [:]
+    private var presentedSheets: [UInt32: WeltSheetViewController] = [:]
+    private var presentedAlerts: [UInt32: UIAlertController] = [:]
+    private var activeRootController: UIViewController?
+    private var lastBounds: CGSize = .zero
+
+    public init() {}
+
+    public func applyCommit(_ data: Data) -> WeltProtocolError? {
+        switch state.applyBuffer(data) {
+        case .failure(let err):
+            return err
+        case .success(let commit):
+            reconcileUIKit(after: commit)
+            layoutNow()
+            return nil
+        }
+    }
+
+    public func layoutNow(bounds: CGSize? = nil) {
+        if let b = bounds, b.width > 0, b.height > 0 {
+            lastBounds = b
+        } else if let root = rootContainerView, root.bounds.width > 0, root.bounds.height > 0 {
+            lastBounds = root.bounds.size
+        }
+        guard lastBounds.width > 0, lastBounds.height > 0 else { return }
+
+        // Layout standalone root content views
+        if let rootView = rootContainerView, activeRootController == nil {
+            layoutSubtree(rootSlots: state.rootChildren, in: rootView, size: lastBounds)
+        }
+
+        // Layout active navigation screens
+        for (slot, screenVC) in navScreens {
+            guard state.nodes[slot] != nil else { continue }
+            let sz = screenVC.contentRoot.bounds.size
+            if sz.width > 0, sz.height > 0 {
+                let kids = state.nodes[slot]?.children ?? []
+                layoutSubtree(rootSlots: kids, in: screenVC.contentRoot, size: sz)
+            }
+        }
+
+        // Layout active sheets
+        for (slot, sheetVC) in presentedSheets {
+            guard let node = state.nodes[slot] else { continue }
+            let sz = sheetVC.contentRoot.bounds.size
+            if sz.width > 0, sz.height > 0 {
+                layoutSubtree(rootSlots: node.children, in: sheetVC.contentRoot, size: sz)
+            }
+        }
+
+        // Layout plain tab wrappers (tabs without a nested NavStack)
+        for (slot, wrapperVC) in tabWrappers {
+            guard let node = state.nodes[slot] else { continue }
+            let sz = wrapperVC.view.bounds.size
+            if sz.width > 0, sz.height > 0 {
+                layoutSubtree(rootSlots: node.children, in: wrapperVC.view, size: sz)
+            }
+        }
+    }
+
+    public func refreshTraits() {
+        // Re-apply dynamic fonts, RTL, and semantic colors, then relayout
+        for (_, node) in state.nodes {
+            if let v = views[node.slot] {
+                applyStyleAndProps(node: node, view: v)
+            }
+        }
+        layoutNow()
+    }
+
+    public func view(forSlot slot: UInt32) -> UIView? {
+        views[slot]
+    }
+
+    public func findSlot(testID: String) -> UInt32? {
+        for (slot, node) in state.nodes {
+            if case .string(let tid) = node.props["testID"], tid == testID {
+                return slot
+            }
+        }
+        return nil
+    }
+
+    private func activeVisibleRootViews() -> [UIView] {
+        var roots: [UIView] = []
+        if let active = activeRootController {
+            if let tb = active as? WeltTabBarController, let sel = tb.selectedViewController {
+                if let nav = sel as? WeltNavStackController, let top = nav.topViewController as? WeltScreenViewController {
+                    roots.append(top.contentRoot)
+                } else {
+                    roots.append(sel.view)
+                }
+            } else if let nav = active as? WeltNavStackController, let top = nav.topViewController as? WeltScreenViewController {
+                roots.append(top.contentRoot)
+            } else {
+                roots.append(active.view)
+            }
+        } else if let root = rootContainerView {
+            roots.append(root)
+        }
+        for sheetVC in presentedSheets.values where sheetVC.presentingViewController != nil || sheetVC.view.window != nil {
+            roots.append(sheetVC.contentRoot)
+        }
+        return roots
+    }
+
+    public func dumpFrames() -> [WeltFrameEntry] {
+        guard let window = hostViewController?.view.window ?? rootContainerView?.window else {
+            return []
+        }
+        let activeRoots = activeVisibleRootViews()
+        var out: [WeltFrameEntry] = []
+        let sortedSlots = state.nodes.keys.sorted()
+        for slot in sortedSlots {
+            guard let node = state.nodes[slot],
+                  node.kind != .rawText,
+                  let view = views[slot],
+                  view.window != nil,
+                  !view.isHidden,
+                  activeRoots.contains(where: { view.isDescendant(of: $0) }) else { continue }
+            let r = view.convert(view.bounds, to: window)
+            let testID: String
+            if case .string(let s) = node.props["testID"] { testID = s } else { testID = "" }
+            let label = view.accessibilityLabel ?? node.text
+            out.append(WeltFrameEntry(
+                slot: slot,
+                kind: kindName(node.kind),
+                testID: testID,
+                label: label,
+                x: Double(r.origin.x),
+                y: Double(r.origin.y),
+                width: Double(r.size.width),
+                height: Double(r.size.height)
+            ))
+        }
+        return out
+    }
+
+    // MARK: - Reconciliation
+
+    private func reconcileUIKit(after commit: WeltDecodedCommit) {
+        let isReset = (commit.header.flags & WeltProtocolConstants.flagReset) != 0
+        if isReset {
+            teardownAll()
+        }
+
+        // Remove views/controllers for destroyed slots
+        let liveSlots = Set(state.nodes.keys)
+        for slot in Array(views.keys) where !liveSlots.contains(slot) {
+            views[slot]?.removeFromSuperview()
+            views.removeValue(forKey: slot)
+        }
+        for slot in Array(navScreens.keys) where !liveSlots.contains(slot) {
+            navScreens.removeValue(forKey: slot)
+        }
+        for slot in Array(navStacks.keys) where !liveSlots.contains(slot) {
+            navStacks[slot]?.willMove(toParent: nil)
+            navStacks[slot]?.view.removeFromSuperview()
+            navStacks[slot]?.removeFromParent()
+            navStacks.removeValue(forKey: slot)
+        }
+        for slot in Array(tabBars.keys) where !liveSlots.contains(slot) {
+            tabBars[slot]?.willMove(toParent: nil)
+            tabBars[slot]?.view.removeFromSuperview()
+            tabBars[slot]?.removeFromParent()
+            tabBars.removeValue(forKey: slot)
+        }
+        for slot in Array(tabWrappers.keys) where !liveSlots.contains(slot) {
+            tabWrappers.removeValue(forKey: slot)
+        }
+        for slot in Array(presentedSheets.keys) where !liveSlots.contains(slot) {
+            presentedSheets[slot]?.dismiss(animated: true)
+            presentedSheets.removeValue(forKey: slot)
+        }
+        for slot in Array(presentedAlerts.keys) where !liveSlots.contains(slot) {
+            presentedAlerts[slot]?.dismiss(animated: true)
+            presentedAlerts.removeValue(forKey: slot)
+        }
+
+        // Create missing UIKit views / controllers
+        for (slot, node) in state.nodes {
+            ensureBackingObject(for: node)
+            if let v = views[slot] {
+                applyStyleAndProps(node: node, view: v)
+            }
+        }
+
+        // Rebuild view hierarchy for plain containers & scrolls
+        for (_, node) in state.nodes {
+            switch node.kind {
+            case .view, .pressable, .scroll:
+                guard let parentView = containerTargetView(for: node) else { continue }
+                syncSubviews(of: parentView, childSlots: node.children)
+            case .navScreen:
+                if let screenVC = navScreens[node.slot] {
+                    syncSubviews(of: screenVC.contentRoot, childSlots: node.children)
+                    configureNavScreen(node: node, vc: screenVC)
+                }
+            case .sheet:
+                if let sheetVC = presentedSheets[node.slot] {
+                    syncSubviews(of: sheetVC.contentRoot, childSlots: node.children)
+                }
+            default:
+                break
+            }
+        }
+
+        // Reconcile navigation controllers, tab bars, sheets, and alerts
+        reconcileNavigationAndModals()
+    }
+
+    private func teardownAll() {
+        for (_, v) in views { v.removeFromSuperview() }
+        views.removeAll()
+        for (_, vc) in presentedSheets { vc.dismiss(animated: false) }
+        presentedSheets.removeAll()
+        for (_, ac) in presentedAlerts { ac.dismiss(animated: false) }
+        presentedAlerts.removeAll()
+        if let rc = activeRootController {
+            rc.willMove(toParent: nil)
+            rc.view.removeFromSuperview()
+            rc.removeFromParent()
+            activeRootController = nil
+        }
+        navStacks.removeAll()
+        navScreens.removeAll()
+        tabBars.removeAll()
+        tabWrappers.removeAll()
+    }
+
+    private func ensureBackingObject(for node: WeltLiveNode) {
+        switch node.kind {
+        case .rawText:
+            return
+        case .navStack:
+            if navStacks[node.slot] == nil {
+                let nav = WeltNavStackController(slot: node.slot, gen: node.gen)
+                nav.onNativePop = { [weak self] remaining, topKey in
+                    guard let self else { return }
+                    let escaped = topKey.replacingOccurrences(of: "\"", with: "\\\"")
+                    self.emitEvent?(node.slot, node.gen, "navPop", "{\"count\":\(remaining),\"topKey\":\"\(escaped)\"}")
+                }
+                navStacks[node.slot] = nav
+            }
+            return
+        case .navScreen:
+            if navScreens[node.slot] == nil {
+                let key = stringProp(node, "screenKey") ?? "screen-\(node.slot)"
+                let vc = WeltScreenViewController(slot: node.slot, gen: node.gen, screenKey: key)
+                vc.onLayoutBoundsChange = { [weak self] size, _ in
+                    guard let self, let live = self.state.nodes[node.slot] else { return }
+                    self.layoutSubtree(rootSlots: live.children, in: vc.contentRoot, size: size)
+                }
+                navScreens[node.slot] = vc
+            }
+            return
+        case .tabBar:
+            if tabBars[node.slot] == nil {
+                let tb = WeltTabBarController(slot: node.slot, gen: node.gen)
+                tb.onNativeSelectTab = { [weak self] index in
+                    self?.emitEvent?(node.slot, node.gen, "tabSelect", "{\"index\":\(index)}")
+                }
+                tabBars[node.slot] = tb
+            }
+            return
+        case .tabItem, .sheet, .alert:
+            return
+        default:
+            break
+        }
+
+        if views[node.slot] != nil { return }
+
+        let v: UIView
+        switch node.kind {
+        case .view:
+            v = WeltContainerView()
+        case .pressable:
+            let c = WeltContainerView()
+            c.isPressable = true
+            c.isAccessibilityElement = true
+            c.accessibilityTraits = .button
+            v = c
+        case .text:
+            v = WeltTextView()
+        case .image:
+            v = WeltImageView(frame: .zero)
+        case .scroll:
+            v = WeltScrollView()
+        case .list:
+            v = WeltListView()
+        case .textField:
+            v = WeltTextField()
+        case .textArea:
+            v = WeltTextArea()
+        case .switch:
+            v = WeltSwitch()
+        case .slider:
+            v = WeltSlider()
+        case .button:
+            v = WeltButton()
+        case .picker:
+            v = WeltPicker()
+        case .datePicker:
+            v = WeltDatePicker()
+        default:
+            v = WeltContainerView()
+        }
+
+        if let nv = v as? WeltNodeView {
+            nv.weltSlot = node.slot
+            nv.weltGen = node.gen
+            nv.weltEmit = { [weak self] slot, gen, event, payload in
+                self?.emitEvent?(slot, gen, event, payload)
+            }
+        }
+        views[node.slot] = v
+    }
+
+    private func containerTargetView(for node: WeltLiveNode) -> UIView? {
+        if let scroll = views[node.slot] as? WeltScrollView {
+            return scroll.contentContainer
+        }
+        return views[node.slot]
+    }
+
+    private func syncSubviews(of parentView: UIView, childSlots: [UInt32]) {
+        var desired: [UIView] = []
+        desired.reserveCapacity(childSlots.count)
+        for cSlot in childSlots {
+            guard let childNode = state.nodes[cSlot] else { continue }
+            if childNode.kind == .rawText || childNode.kind == .sheet || childNode.kind == .alert
+                || childNode.kind == .navStack || childNode.kind == .tabBar
+                || childNode.kind == .navScreen || childNode.kind == .tabItem {
+                continue
+            }
+            if let v = views[cSlot] {
+                desired.append(v)
+            }
+        }
+        let desiredSet = Set(desired.map(ObjectIdentifier.init))
+        for existing in parentView.subviews where !desiredSet.contains(ObjectIdentifier(existing)) {
+            existing.removeFromSuperview()
+        }
+        for (idx, sub) in desired.enumerated() {
+            if sub.superview !== parentView {
+                parentView.insertSubview(sub, at: idx)
+            } else if let curIdx = parentView.subviews.firstIndex(of: sub), curIdx != idx {
+                parentView.insertSubview(sub, at: idx)
+            }
+        }
+    }
+
+    private func configureNavScreen(node: WeltLiveNode, vc: WeltScreenViewController) {
+        vc.title = stringProp(node, "title")
+        let largeTitle = boolProp(node, "largeTitle") ?? false
+        vc.navigationItem.largeTitleDisplayMode = largeTitle ? .always : .never
+        let headerShown = boolProp(node, "headerShown") ?? true
+        vc.navigationController?.setNavigationBarHidden(!headerShown, animated: false)
+        if let backTitle = stringProp(node, "backTitle") {
+            vc.navigationItem.backButtonTitle = backTitle
+        }
+    }
+
+    private func reconcileNavigationAndModals() {
+        // 1. Sync every NavStack with its child NavScreens
+        for (slot, nav) in navStacks {
+            guard let node = state.nodes[slot] else { continue }
+            let screens: [WeltScreenViewController] = node.children.compactMap { cSlot in
+                guard let screenVC = navScreens[cSlot], let screenNode = state.nodes[cSlot] else { return nil }
+                configureNavScreen(node: screenNode, vc: screenVC)
+                return screenVC
+            }
+            let animated = boolProp(node, "animated") ?? true
+            nav.navigationBar.prefersLargeTitles = screens.contains { $0.navigationItem.largeTitleDisplayMode == .always }
+            nav.syncScreens(screens, animated: animated)
+            if let topScreenSlot = node.children.last, let topNode = state.nodes[topScreenSlot] {
+                let headerShown = boolProp(topNode, "headerShown") ?? true
+                nav.setNavigationBarHidden(!headerShown, animated: false)
+            }
+        }
+
+        // 2. Sync every TabBar with its child TabItems
+        for (slot, tb) in tabBars {
+            guard let node = state.nodes[slot] else { continue }
+            var tabControllers: [UIViewController] = []
+            for (idx, itemSlot) in node.children.enumerated() {
+                guard let itemNode = state.nodes[itemSlot], itemNode.kind == .tabItem else { continue }
+                let title = stringProp(itemNode, "title") ?? "Tab \(idx + 1)"
+                let iconName = stringProp(itemNode, "icon")
+                let badge = stringProp(itemNode, "badge")
+
+                // TabItem hosts either a nested NavStack or a plain content VC
+                let childVC: UIViewController
+                if let firstChild = itemNode.children.first, let nav = navStacks[firstChild] {
+                    childVC = nav
+                } else {
+                    let wrapper = tabWrappers[itemSlot] ?? {
+                        let vc = UIViewController()
+                        vc.view.backgroundColor = .systemBackground
+                        tabWrappers[itemSlot] = vc
+                        return vc
+                    }()
+                    syncSubviews(of: wrapper.view, childSlots: itemNode.children)
+                    childVC = wrapper
+                }
+                let img = iconName.flatMap { UIImage(systemName: $0) }
+                childVC.tabBarItem = UITabBarItem(title: title, image: img, tag: idx)
+                childVC.tabBarItem.badgeValue = (badge?.isEmpty == false) ? badge : nil
+                childVC.tabBarItem.accessibilityIdentifier = stringProp(itemNode, "testID") ?? "tab-\(title.lowercased())"
+                tabControllers.append(childVC)
+            }
+            let activeIndex = intProp(node, "activeTab") ?? 0
+            tb.syncTabs(tabControllers, activeIndex: activeIndex)
+        }
+
+        // 3. Attach root controller (TabBar or NavStack) or direct root views
+        var desiredRootVC: UIViewController?
+        for rootSlot in state.rootChildren {
+            if let tb = tabBars[rootSlot] {
+                desiredRootVC = tb
+                break
+            }
+            if let nav = navStacks[rootSlot] {
+                desiredRootVC = nav
+                break
+            }
+        }
+
+        if let hostVC = hostViewController, let container = rootContainerView {
+            if activeRootController !== desiredRootVC {
+                if let old = activeRootController {
+                    old.willMove(toParent: nil)
+                    old.view.removeFromSuperview()
+                    old.removeFromParent()
+                }
+                activeRootController = desiredRootVC
+                if let next = desiredRootVC {
+                    for sub in container.subviews { sub.removeFromSuperview() }
+                    hostVC.addChild(next)
+                    next.view.frame = container.bounds
+                    next.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                    container.addSubview(next.view)
+                    next.didMove(toParent: hostVC)
+                }
+            }
+            if desiredRootVC == nil {
+                syncSubviews(of: container, childSlots: state.rootChildren)
+            }
+        }
+
+        // 4. Sheets (UISheetPresentationController)
+        for (slot, node) in state.nodes where node.kind == .sheet {
+            let isOpen = boolProp(node, "open") ?? true
+            if isOpen {
+                if presentedSheets[slot] == nil, let presenter = topPresenter() {
+                    let key = stringProp(node, "sheetKey") ?? "sheet-\(slot)"
+                    let detents = stringArrayProp(node, "detents") ?? ["medium", "large"]
+                    let grabber = boolProp(node, "grabber") ?? true
+                    let sheetVC = WeltSheetViewController(slot: slot, gen: node.gen, sheetKey: key, detentNames: detents, grabberVisible: grabber)
+                    sheetVC.onNativeDismiss = { [weak self] in
+                        guard let self else { return }
+                        self.presentedSheets.removeValue(forKey: slot)
+                        let escaped = key.replacingOccurrences(of: "\"", with: "\\\"")
+                        self.emitEvent?(slot, node.gen, "dismiss", "{\"key\":\"\(escaped)\"}")
+                    }
+                    sheetVC.onLayoutBoundsChange = { [weak self] size in
+                        guard let self, let live = self.state.nodes[slot] else { return }
+                        self.layoutSubtree(rootSlots: live.children, in: sheetVC.contentRoot, size: size)
+                    }
+                    syncSubviews(of: sheetVC.contentRoot, childSlots: node.children)
+                    presentedSheets[slot] = sheetVC
+                    presenter.present(sheetVC, animated: true)
+                }
+            } else if let existing = presentedSheets.removeValue(forKey: slot) {
+                existing.dismiss(animated: true)
+            }
+        }
+
+        // 5. Alerts (UIAlertController)
+        for (slot, node) in state.nodes where node.kind == .alert {
+            let isOpen = boolProp(node, "open") ?? false
+            if isOpen {
+                if presentedAlerts[slot] == nil, let presenter = topPresenter() {
+                    let title = stringProp(node, "title")
+                    let message = stringProp(node, "message")
+                    let styleStr = stringProp(node, "preferredStyle") ?? "alert"
+                    let ac = UIAlertController(title: title, message: message, preferredStyle: styleStr == "actionSheet" ? .actionSheet : .alert)
+                    let actions = parseAlertActions(node)
+                    if actions.isEmpty {
+                        ac.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
+                            self?.presentedAlerts.removeValue(forKey: slot)
+                            self?.emitEvent?(slot, node.gen, "action", "{\"index\":0,\"title\":\"OK\"}")
+                            self?.emitEvent?(slot, node.gen, "dismiss", "{}")
+                        })
+                    } else {
+                        for (idx, item) in actions.enumerated() {
+                            let uiStyle: UIAlertAction.Style = item.style == "destructive" ? .destructive : item.style == "cancel" ? .cancel : .default
+                            ac.addAction(UIAlertAction(title: item.title, style: uiStyle) { [weak self] _ in
+                                self?.presentedAlerts.removeValue(forKey: slot)
+                                let esc = item.title.replacingOccurrences(of: "\"", with: "\\\"")
+                                self?.emitEvent?(slot, node.gen, "action", "{\"index\":\(idx),\"title\":\"\(esc)\"}")
+                                self?.emitEvent?(slot, node.gen, "dismiss", "{}")
+                            })
+                        }
+                    }
+                    presentedAlerts[slot] = ac
+                    presenter.present(ac, animated: true)
+                }
+            } else if let existing = presentedAlerts.removeValue(forKey: slot) {
+                existing.dismiss(animated: true)
+            }
+        }
+    }
+
+    private func topPresenter() -> UIViewController? {
+        var top = hostViewController
+        while let next = top?.presentedViewController {
+            top = next
+        }
+        return top
+    }
+
+    // MARK: - Style, Props, & Accessibility
+
+    private func applyStyleAndProps(node: WeltLiveNode, view: UIView) {
+        let styles = state.resolvedStyles(for: node)
+
+        // Visual styles
+        if let bg = WeltColorResolver.resolve(styles[42]) {
+            view.backgroundColor = bg
+        } else if node.kind == .view || node.kind == .pressable {
+            view.backgroundColor = .clear
+        }
+        if let bc = WeltColorResolver.resolve(styles[44]) {
+            view.layer.borderColor = bc.cgColor
+        }
+        let bw = max(styles[27]?.floatValue ?? 0, styles[28]?.floatValue ?? 0, styles[29]?.floatValue ?? 0, styles[30]?.floatValue ?? 0)
+        view.layer.borderWidth = CGFloat(bw)
+
+        if let radius = styles[45]?.floatValue {
+            view.layer.cornerRadius = CGFloat(max(0, radius))
+        }
+        if let overflow = styles[37]?.uintValue {
+            view.clipsToBounds = (overflow == 1 || overflow == 2)
+        }
+        let opacity = CGFloat(styles[50]?.floatValue ?? 1.0)
+        if let container = view as? WeltContainerView {
+            container.baseOpacity = opacity
+            container.isDisabled = boolProp(node, "disabled") ?? false
+            container.configureEvents(mask: node.eventMaskLo)
+        } else {
+            view.alpha = opacity
+        }
+        if let z = styles[41]?.intValue {
+            view.layer.zPosition = CGFloat(z)
+        }
+        if let shadowOp = styles[60]?.floatValue, shadowOp > 0 {
+            view.layer.shadowOpacity = shadowOp
+            view.layer.shadowRadius = CGFloat(styles[61]?.floatValue ?? 4)
+            view.layer.shadowOffset = CGSize(
+                width: CGFloat(styles[62]?.floatValue ?? 0),
+                height: CGFloat(styles[63]?.floatValue ?? 2)
+            )
+            view.layer.shadowColor = (WeltColorResolver.resolve(styles[59]) ?? .black).cgColor
+        }
+        if let tint = WeltColorResolver.resolve(styles[64]) {
+            view.tintColor = tint
+        }
+
+        // Transforms
+        let sx = CGFloat(styles[65]?.floatValue ?? 1)
+        let sy = CGFloat(styles[66]?.floatValue ?? 1)
+        let tx = CGFloat(styles[67]?.floatValue ?? 0)
+        let ty = CGFloat(styles[68]?.floatValue ?? 0)
+        let rot = CGFloat(styles[69]?.floatValue ?? 0) * .pi / 180.0
+        if sx != 1 || sy != 1 || tx != 0 || ty != 0 || rot != 0 {
+            var t = CGAffineTransform.identity
+            t = t.translatedBy(x: tx, y: ty)
+            t = t.rotated(by: rot)
+            t = t.scaledBy(x: sx, y: sy)
+            view.transform = t
+        } else {
+            view.transform = .identity
+        }
+
+        // RTL semantic direction
+        if let dir = styles[38]?.uintValue {
+            view.semanticContentAttribute = dir == 1 ? .forceRightToLeft : .forceLeftToRight
+        } else {
+            view.semanticContentAttribute = traits.isRTL ? .forceRightToLeft : .unspecified
+        }
+
+        // Control-specific props
+        switch node.kind {
+        case .text:
+            if let tv = view as? WeltTextView {
+                let attr = buildAttributedText(for: node, inheritedStyles: styles)
+                let numLines = intProp(node, "numberOfLines") ?? 0
+                let align = textAlignment(from: styles[57]?.uintValue)
+                tv.update(attributedText: attr, selectable: node.selectable, numberOfLines: numLines, alignment: align)
+                tv.configureEvents(mask: node.eventMaskLo)
+            }
+        case .image:
+            if let iv = view as? WeltImageView {
+                let src = stringProp(node, "source") ?? stringProp(node, "src") ?? ""
+                iv.setSource(src, contentModeName: stringProp(node, "resizeMode") ?? stringProp(node, "contentMode"))
+            }
+        case .scroll:
+            if let sv = view as? WeltScrollView {
+                sv.configure(
+                    horizontal: boolProp(node, "horizontal") ?? false,
+                    showsIndicators: boolProp(node, "showsIndicators") ?? true,
+                    paging: boolProp(node, "paging") ?? false,
+                    refreshable: (node.eventMaskLo & (1 << 8)) != 0,
+                    refreshing: boolProp(node, "refreshing") ?? false,
+                    mask: node.eventMaskLo
+                )
+            }
+        case .list:
+            if let lv = view as? WeltListView {
+                let items = parseListItems(node)
+                let rowH = CGFloat(doubleProp(node, "rowHeight") ?? 60)
+                lv.configure(items: items, rowHeight: rowH, mask: node.eventMaskLo)
+            }
+        case .textField:
+            if let tf = view as? WeltTextField {
+                tf.placeholder = stringProp(node, "placeholder")
+                if let val = stringProp(node, "value") {
+                    tf.applyTextValue(val)
+                }
+                tf.isSecureTextEntry = boolProp(node, "secure") ?? (stringProp(node, "type") == "password")
+                tf.isEnabled = !(boolProp(node, "disabled") ?? false)
+                tf.textColor = WeltColorResolver.resolve(styles[43]) ?? .label
+                let size = CGFloat(styles[51]?.floatValue ?? 16) * traits.fontScale
+                tf.font = .systemFont(ofSize: size)
+                tf.textInsets = UIEdgeInsets(
+                    top: CGFloat(styles[23]?.floatValue ?? 8),
+                    left: CGFloat(styles[26]?.floatValue ?? 12),
+                    bottom: CGFloat(styles[25]?.floatValue ?? 8),
+                    right: CGFloat(styles[24]?.floatValue ?? 12)
+                )
+                switch stringProp(node, "keyboardType") {
+                case "email", "email-address": tf.keyboardType = .emailAddress
+                case "number", "numeric": tf.keyboardType = .numberPad
+                case "decimal": tf.keyboardType = .decimalPad
+                case "url": tf.keyboardType = .URL
+                default: tf.keyboardType = .default
+                }
+                switch stringProp(node, "returnKeyType") {
+                case "done": tf.returnKeyType = .done
+                case "go": tf.returnKeyType = .go
+                case "search": tf.returnKeyType = .search
+                case "send": tf.returnKeyType = .send
+                case "next": tf.returnKeyType = .next
+                default: tf.returnKeyType = .default
+                }
+            }
+        case .textArea:
+            if let ta = view as? WeltTextArea {
+                ta.setPlaceholder(stringProp(node, "placeholder") ?? "")
+                if let val = stringProp(node, "value") {
+                    ta.applyTextValue(val)
+                }
+                ta.isEditable = !(boolProp(node, "disabled") ?? false)
+                ta.textColor = WeltColorResolver.resolve(styles[43]) ?? .label
+                let size = CGFloat(styles[51]?.floatValue ?? 16) * traits.fontScale
+                ta.font = .systemFont(ofSize: size)
+            }
+        case .switch:
+            if let sw = view as? WeltSwitch {
+                let on = boolProp(node, "value") ?? boolProp(node, "checked") ?? false
+                if sw.isOn != on { sw.setOn(on, animated: true) }
+                sw.isEnabled = !(boolProp(node, "disabled") ?? false)
+                if let tint = WeltColorResolver.resolve(styles[64]) { sw.onTintColor = tint }
+            }
+        case .slider:
+            if let sl = view as? WeltSlider {
+                sl.minimumValue = Float(doubleProp(node, "min") ?? 0)
+                sl.maximumValue = Float(doubleProp(node, "max") ?? 100)
+                sl.stepValue = Float(doubleProp(node, "step") ?? 0)
+                if let v = doubleProp(node, "value") {
+                    sl.value = Float(v)
+                }
+                sl.isEnabled = !(boolProp(node, "disabled") ?? false)
+            }
+        case .button:
+            if let btn = view as? WeltButton {
+                let title = stringProp(node, "title") ?? (node.text.isEmpty ? collectPlainText(for: node) : node.text)
+                btn.configure(
+                    title: title,
+                    variant: stringProp(node, "variant") ?? "filled",
+                    role: stringProp(node, "role"),
+                    symbol: stringProp(node, "icon"),
+                    disabled: boolProp(node, "disabled") ?? false,
+                    tint: WeltColorResolver.resolve(styles[64]) ?? WeltColorResolver.resolve(styles[42])
+                )
+            }
+        case .picker:
+            if let pk = view as? WeltPicker {
+                let options = stringArrayProp(node, "options") ?? []
+                let selected = intProp(node, "selectedIndex") ?? 0
+                let mode = stringProp(node, "pickerStyle") ?? "segmented"
+                pk.configure(options: options, selectedIndex: selected, mode: mode)
+            }
+        case .datePicker:
+            if let dp = view as? WeltDatePicker {
+                dp.configure(
+                    timestampMs: doubleProp(node, "value"),
+                    mode: stringProp(node, "mode"),
+                    style: stringProp(node, "pickerStyle")
+                )
+            }
+        default:
+            break
+        }
+
+        // Accessibility (name, role, value, state, custom actions) on real UIKit elements
+        applyAccessibility(node: node, view: view)
+    }
+
+    private func applyAccessibility(node: WeltLiveNode, view: UIView) {
+        if let tid = stringProp(node, "testID") {
+            view.accessibilityIdentifier = tid
+        }
+        if let label = stringProp(node, "accessibilityLabel") {
+            view.accessibilityLabel = label
+            view.isAccessibilityElement = true
+        }
+        if let hint = stringProp(node, "accessibilityHint") {
+            view.accessibilityHint = hint
+        }
+        if let value = stringProp(node, "accessibilityValue") {
+            view.accessibilityValue = value
+        }
+        if let hidden = boolProp(node, "accessibilityHidden") {
+            view.accessibilityElementsHidden = hidden
+        }
+        if let role = stringProp(node, "accessibilityRole") ?? stringProp(node, "role") {
+            var t = view.accessibilityTraits
+            switch role {
+            case "button": t.insert(.button)
+            case "link": t.insert(.link)
+            case "header", "heading": t.insert(.header)
+            case "image": t.insert(.image)
+            case "text": t.insert(.staticText)
+            case "adjustable", "slider": t.insert(.adjustable)
+            case "search": t.insert(.searchField)
+            case "tab": t.insert(.button); t.insert(.selected)
+            default: break
+            }
+            view.accessibilityTraits = t
+        }
+        if boolProp(node, "selected") == true {
+            view.accessibilityTraits.insert(.selected)
+        } else {
+            view.accessibilityTraits.remove(.selected)
+        }
+        if boolProp(node, "disabled") == true {
+            view.accessibilityTraits.insert(.notEnabled)
+        } else {
+            view.accessibilityTraits.remove(.notEnabled)
+        }
+        if let actionNames = stringArrayProp(node, "accessibilityActions"), !actionNames.isEmpty {
+            view.accessibilityCustomActions = actionNames.map { name in
+                UIAccessibilityCustomAction(name: name) { [weak self] _ in
+                    let esc = name.replacingOccurrences(of: "\"", with: "\\\"")
+                    self?.emitEvent?(node.slot, node.gen, "action", "{\"name\":\"\(esc)\"}")
+                    return true
+                }
+            }
+        }
+    }
+
+    // MARK: - Rust Flexbox Layout + CoreText Callback
+
+    private func layoutSubtree(rootSlots: [UInt32], in containerView: UIView, size: CGSize) {
+        layoutEngine.clear()
+
+        var rootStyle = welt_style_default()
+        rootStyle.display = 0
+        rootStyle.flex_direction = 2 // column
+        rootStyle.width = WeltDimension(unit: 1, _pad: (0, 0, 0), value: Float(size.width))
+        rootStyle.height = WeltDimension(unit: 1, _pad: (0, 0, 0), value: Float(size.height))
+        rootStyle.direction = traits.isRTL ? 1 : 0
+        let syntheticRoot = layoutEngine.addNode(tag: 0, style: rootStyle, hasMeasure: false)
+
+        var slotToLayoutId: [UInt32: UInt32] = [:]
+        var measureInputs: [UInt64: WeltTextMeasureInput] = [:]
+        var controlSizes: [UInt64: WeltSize] = [:]
+
+        func buildLayoutNode(_ slot: UInt32) -> UInt32? {
+            guard let node = state.nodes[slot] else { return nil }
+            if node.kind == .rawText || node.kind == .sheet || node.kind == .alert
+                || node.kind == .navStack || node.kind == .navScreen
+                || node.kind == .tabBar || node.kind == .tabItem {
+                return nil
+            }
+
+            let styles = state.resolvedStyles(for: node)
+            var style = WeltLayoutEngine.style(from: styles, defaultDirection: traits.isRTL ? 1 : 0, isColumnDefault: true)
+            var hasMeasure = false
+            let tag = UInt64(slot)
+
+            switch node.kind {
+            case .text:
+                hasMeasure = true
+                let plain = collectPlainText(for: node)
+                let fontSize = CGFloat(styles[51]?.floatValue ?? 16)
+                let fontWeight = Int(styles[52]?.intValue ?? 400)
+                let isItalic = (styles[53]?.uintValue ?? 0) == 1
+                let isMono = (styles[54]?.uintValue ?? 0) == 1
+                let lineH = styles[55].map { CGFloat($0.floatValue) }
+                let spacing = CGFloat(styles[56]?.floatValue ?? 0)
+                let numLines = intProp(node, "numberOfLines") ?? 0
+                measureInputs[tag] = WeltTextMeasureInput(
+                    text: plain,
+                    fontSize: fontSize,
+                    fontWeight: fontWeight,
+                    isItalic: isItalic,
+                    isMonospace: isMono,
+                    lineHeight: lineH,
+                    letterSpacing: spacing,
+                    numberOfLines: numLines,
+                    fontScale: traits.fontScale,
+                    boldText: traits.boldText
+                )
+            case .switch:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 51, height: 31)
+            case .slider:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 200, height: 34)
+            case .button:
+                hasMeasure = true
+                let title = stringProp(node, "title") ?? (node.text.isEmpty ? collectPlainText(for: node) : node.text)
+                let approxW = max(64, Float(title.count) * 9.5 + 32)
+                controlSizes[tag] = WeltSize(width: approxW, height: 44)
+            case .textField:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 200, height: 44)
+            case .textArea:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 200, height: 96)
+            case .picker:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 200, height: 34)
+            case .datePicker:
+                hasMeasure = true
+                controlSizes[tag] = WeltSize(width: 140, height: 36)
+            default:
+                break
+            }
+
+            // Scroll containers lay out content without clamping scroll axis
+            let layoutId = layoutEngine.addNode(tag: tag, style: style, hasMeasure: hasMeasure)
+            slotToLayoutId[slot] = layoutId
+
+            if node.kind != .text && node.kind != .button && node.kind != .list {
+                var childLayoutIds: [UInt32] = []
+                for cSlot in node.children {
+                    if let cid = buildLayoutNode(cSlot) {
+                        childLayoutIds.append(cid)
+                    }
+                }
+                if !childLayoutIds.isEmpty {
+                    layoutEngine.setChildren(parentId: layoutId, children: childLayoutIds)
+                }
+            }
+            return layoutId
+        }
+
+        let topLayoutIds = rootSlots.compactMap(buildLayoutNode)
+        layoutEngine.setChildren(parentId: syntheticRoot, children: topLayoutIds)
+
+        layoutEngine.compute(rootId: syntheticRoot, availWidth: Float(size.width), availHeight: Float(size.height)) { tag, maxW, wMode, maxH, hMode in
+            if let textInput = measureInputs[tag] {
+                return WeltCoreTextMeasurer.measure(
+                    textInput,
+                    maxWidth: CGFloat(maxW),
+                    widthMode: wMode,
+                    maxHeight: CGFloat(maxH),
+                    heightMode: hMode
+                )
+            }
+            if let ctrl = controlSizes[tag] {
+                let w = wMode == 1 ? maxW : (wMode == 2 ? min(ctrl.width, maxW) : ctrl.width)
+                let h = hMode == 1 ? maxH : ctrl.height
+                return WeltSize(width: w, height: h)
+            }
+            return WeltSize(width: 0, height: 0)
+        }
+
+        for (slot, lid) in slotToLayoutId {
+            guard let view = views[slot], let node = state.nodes[slot] else { continue }
+            let rect = layoutEngine.rect(for: lid)
+            view.frame = rect
+            if let sv = view as? WeltScrollView {
+                let contentSz = layoutEngine.contentSize(for: lid)
+                let cw = max(rect.width, contentSz.width)
+                let ch = max(rect.height, contentSz.height)
+                sv.contentSize = CGSize(width: cw, height: ch)
+                sv.contentContainer.frame = CGRect(x: 0, y: 0, width: cw, height: ch)
+            }
+            if (node.eventMaskLo & (1 << 7)) != 0 {
+                let payload = "{\"x\":\(rect.origin.x),\"y\":\(rect.origin.y),\"width\":\(rect.size.width),\"height\":\(rect.size.height)}"
+                emitEvent?(slot, node.gen, "layout", payload)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func collectPlainText(for node: WeltLiveNode) -> String {
+        if node.children.isEmpty {
+            return node.text
+        }
+        var out = node.text
+        for cSlot in node.children {
+            if let child = state.nodes[cSlot], (child.kind == .text || child.kind == .rawText) {
+                out += collectPlainText(for: child)
+            }
+        }
+        return out
+    }
+
+    private func buildAttributedText(for node: WeltLiveNode, inheritedStyles: [UInt16: WeltStyleRecord]) -> NSAttributedString {
+        let merged = inheritedStyles.merging(state.resolvedStyles(for: node)) { _, newer in newer }
+        let fontSize = CGFloat(merged[51]?.floatValue ?? 16)
+        let fontWeight = Int(merged[52]?.intValue ?? 400)
+        let isItalic = (merged[53]?.uintValue ?? 0) == 1
+        let isMono = (merged[54]?.uintValue ?? 0) == 1
+        let color = WeltColorResolver.resolve(merged[43]) ?? .label
+        let ctFont = WeltCoreTextMeasurer.makeCTFont(
+            size: fontSize,
+            weight: fontWeight,
+            italic: isItalic,
+            monospace: isMono,
+            fontScale: traits.fontScale,
+            boldText: traits.boldText
+        )
+
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: ctFont as UIFont,
+            .foregroundColor: color,
+        ]
+        if let spacing = merged[56]?.floatValue, spacing != 0 {
+            attrs[.kern] = CGFloat(spacing)
+        }
+        if let deco = merged[58]?.uintValue {
+            if deco == 1 { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            else if deco == 2 { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        }
+        if let lh = merged[55]?.floatValue, lh > 0 {
+            let p = NSMutableParagraphStyle()
+            let scaled = CGFloat(lh) * traits.fontScale
+            p.minimumLineHeight = scaled
+            p.maximumLineHeight = scaled
+            p.alignment = textAlignment(from: merged[57]?.uintValue)
+            attrs[.paragraphStyle] = p
+        }
+
+        let result = NSMutableAttributedString()
+        if !node.text.isEmpty {
+            result.append(NSAttributedString(string: node.text, attributes: attrs))
+        }
+        for cSlot in node.children {
+            guard let child = state.nodes[cSlot] else { continue }
+            if child.kind == .rawText {
+                result.append(NSAttributedString(string: child.text, attributes: attrs))
+            } else if child.kind == .text {
+                result.append(buildAttributedText(for: child, inheritedStyles: merged))
+            }
+        }
+        return result
+    }
+
+    private func textAlignment(from enumVal: UInt32?) -> NSTextAlignment {
+        switch enumVal {
+        case 1: return .center
+        case 2: return .right
+        case 3: return .left
+        default: return traits.isRTL ? .right : .natural
+        }
+    }
+
+    private func stringProp(_ node: WeltLiveNode, _ key: String) -> String? {
+        if case .string(let s) = node.props[key] { return s }
+        return nil
+    }
+
+    private func boolProp(_ node: WeltLiveNode, _ key: String) -> Bool? {
+        if case .bool(let b) = node.props[key] { return b }
+        return nil
+    }
+
+    private func intProp(_ node: WeltLiveNode, _ key: String) -> Int? {
+        switch node.props[key] {
+        case .int32(let i): return Int(i)
+        case .float64(let d): return Int(d)
+        default: return nil
+        }
+    }
+
+    private func doubleProp(_ node: WeltLiveNode, _ key: String) -> Double? {
+        switch node.props[key] {
+        case .float64(let d): return d
+        case .int32(let i): return Double(i)
+        default: return nil
+        }
+    }
+
+    private func stringArrayProp(_ node: WeltLiveNode, _ key: String) -> [String]? {
+        if case .stringArray(let arr) = node.props[key] { return arr }
+        return nil
+    }
+
+    private func parseListItems(_ node: WeltLiveNode) -> [WeltListRowItem] {
+        guard case .json(let jsonStr) = node.props["items"],
+              let data = jsonStr.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        return raw.enumerated().map { idx, d in
+            WeltListRowItem(
+                id: String(describing: d["id"] ?? idx),
+                title: d["title"] as? String ?? "",
+                subtitle: d["subtitle"] as? String ?? "",
+                badge: d["badge"] as? String ?? "",
+                testID: d["testID"] as? String ?? ""
+            )
+        }
+    }
+
+    private func parseAlertActions(_ node: WeltLiveNode) -> [(title: String, style: String)] {
+        guard case .json(let jsonStr) = node.props["actions"],
+              let data = jsonStr.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        return raw.map { d in
+            (title: d["title"] as? String ?? "OK", style: d["style"] as? String ?? "default")
+        }
+    }
+
+    private func kindName(_ k: WeltElementKind) -> String {
+        switch k {
+        case .view: return "View"
+        case .text: return "Text"
+        case .image: return "Image"
+        case .scroll: return "Scroll"
+        case .list: return "List"
+        case .textField: return "TextField"
+        case .textArea: return "TextArea"
+        case .pressable: return "Pressable"
+        case .switch: return "Switch"
+        case .slider: return "Slider"
+        case .button: return "Button"
+        case .picker: return "Picker"
+        case .datePicker: return "DatePicker"
+        case .alert: return "Alert"
+        case .sheet: return "Sheet"
+        case .navStack: return "NavStack"
+        case .navScreen: return "NavScreen"
+        case .tabBar: return "TabBar"
+        case .tabItem: return "TabItem"
+        case .rawText: return "RawText"
+        }
+    }
+}
+#endif

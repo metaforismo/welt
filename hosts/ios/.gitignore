@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+Frameworks/WeltLayout.xcframework/
+App/.build/
+App/WeltApp.xcodeproj/xcuserdata/
+App/WeltApp.xcodeproj/project.xcworkspace/xcuserdata/

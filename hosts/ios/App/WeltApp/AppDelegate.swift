@@ -23,13 +23,37 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             #endif
         }()
 
+        var activeUpdater: WeltUpdater?
         var bundleScript: String?
-        if let customPath = env["WELT_BUNDLE_PATH"],
-           let text = try? String(contentsOfFile: customPath, encoding: .utf8) {
-            bundleScript = text
-        } else if let url = Bundle.main.url(forResource: "bundle", withExtension: "js"),
-                  let text = try? String(contentsOf: url, encoding: .utf8) {
-            bundleScript = text
+
+        if let otaKey = env["WELT_OTA_PUBKEY"] ?? (Bundle.main.object(forInfoDictionaryKey: "WeltOtaPublicKey") as? String),
+           !otaKey.isEmpty {
+            let otaDir: URL = {
+                if let custom = env["WELT_OTA_DIR"], !custom.isEmpty {
+                    return URL(fileURLWithPath: custom, isDirectory: true)
+                }
+                let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                    ?? FileManager.default.temporaryDirectory
+                return base.appendingPathComponent("WeltOTA", isDirectory: true)
+            }()
+            if let updater = try? WeltUpdater(storageDirectory: otaDir, publicKeyRawBase64: otaKey) {
+                activeUpdater = updater
+                let selection = updater.selectBootRelease()
+                if let entryURL = selection.entryURL,
+                   let text = try? String(contentsOf: entryURL, encoding: .utf8) {
+                    bundleScript = text
+                }
+            }
+        }
+
+        if bundleScript == nil {
+            if let customPath = env["WELT_BUNDLE_PATH"],
+               let text = try? String(contentsOfFile: customPath, encoding: .utf8) {
+                bundleScript = text
+            } else if let url = Bundle.main.url(forResource: "bundle", withExtension: "js"),
+                      let text = try? String(contentsOf: url, encoding: .utf8) {
+                bundleScript = text
+            }
         }
 
         let hostOptions = WeltHostOptions(
@@ -37,7 +61,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             devServerURL: devURL,
             isDevelopment: isDev,
             diagnosticsPort: diagPort,
-            launchStartUptime: processStart
+            launchStartUptime: processStart,
+            updater: activeUpdater
         )
 
         let window = UIWindow(frame: UIScreen.main.bounds)

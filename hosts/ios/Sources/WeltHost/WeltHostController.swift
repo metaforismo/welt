@@ -9,19 +9,22 @@ public struct WeltHostOptions {
     public var isDevelopment: Bool
     public var diagnosticsPort: UInt16?
     public var launchStartUptime: TimeInterval
+    public var updater: WeltUpdater?
 
     public init(
         bundleScript: String? = nil,
         devServerURL: URL? = nil,
         isDevelopment: Bool = true,
         diagnosticsPort: UInt16? = nil,
-        launchStartUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+        launchStartUptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        updater: WeltUpdater? = nil
     ) {
         self.bundleScript = bundleScript
         self.devServerURL = devServerURL
         self.isDevelopment = isDevelopment
         self.diagnosticsPort = diagnosticsPort
         self.launchStartUptime = launchStartUptime
+        self.updater = updater
     }
 }
 
@@ -273,6 +276,7 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
                     let mem = weltCurrentMemoryStats()
                     self.firstFramePhysFootprintBytes = mem.physFootprintBytes
                     self.firstFrameResidentBytes = mem.residentBytes
+                    self.options.updater?.markBootHealthy()
                 }
                 self.view.layoutIfNeeded()
                 CATransaction.commit()

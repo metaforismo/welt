@@ -111,3 +111,22 @@ When integrating the phone half into `packages/welt` exports and CLI:
 - When `packages/welt/src/native/` is ready to compile with `packages/welt`, remove `src/native/**` from `exclude` in `tsconfig.json` and `packages/welt/tsconfig.json`, and add `./native` and `./native/simulator` to `packages/welt/package.json` `"exports"` as noted in Phone Half Seam #4.
 - Shared capability table lives in `packages/welt/src/capabilities.ts` (exported as `welt/capabilities`) and is read by both `welt check` and the test suite.
 
+### 3. Data SQLite Host Driver Seam (`packages/welt/src/data/driver.ts` <-> `hosts/ios`)
+
+`welt/data` runs over Node `node:sqlite`, Bun `bun:sqlite`, browser IndexedDB (0 B WASM), and any native host that fills the 5-method `SqliteDriver` interface (`packages/welt/src/data/driver.ts`):
+
+```ts
+export type SqlParam = string | number | bigint | Uint8Array | null;
+
+export interface SqliteDriver {
+  readonly kind: "node-sqlite" | "bun-sqlite" | "phone-sqlite" | "custom-sqlite";
+  exec(sql: string): Promise<void> | void;
+  query<T = Record<string, unknown>>(sql: string, params?: readonly SqlParam[]): Promise<T[]> | T[];
+  run(sql: string, params?: readonly SqlParam[]): Promise<{ readonly changes: number }> | { readonly changes: number };
+  transaction<T>(fn: () => Promise<T> | T): Promise<T>;
+  close(): Promise<void> | void;
+}
+```
+
+When `hosts/ios` bridges iOS's built-in `libsqlite3.tbd` into JavaScriptCore with `exec`, `query`, `run`, `transaction`, and `close`, `openDatabase({ schema, migrations, driver, sync })` provides typed tables, ordered migrations, live queries, and field-level LWW sync on iPhone with zero extra native dependencies.
+

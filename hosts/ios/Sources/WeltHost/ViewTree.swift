@@ -36,6 +36,14 @@ final class WeltPropertyWarnings {
 }
 #endif
 
+private let stateWords: [(String, String, String?, String?)] = [
+    ("accessibilityExpanded", "Expanded", "Collapsed", nil),
+    ("accessibilityChecked", "Checked", "Not checked", "Mixed"),
+    ("accessibilityPressed", "Pressed", nil, "Mixed"),
+    ("accessibilityRequired", "Required", nil, nil),
+    ("accessibilityInvalid", "Invalid", nil, nil),
+]
+
 public struct WeltEnvironmentTraits {
     public var colorScheme: String = "light"
     public var fontScale: CGFloat = 1.0
@@ -70,6 +78,9 @@ public struct WeltFrameEntry: Encodable {
 /// Applies validated Welt protocol commits to real UIKit views and navigation controllers,
 /// runs the Rust CSS Flexbox layout engine with CoreText measurement, and updates frames.
 public final class WeltViewTree {
+    var announce: (UIAccessibility.Notification, Any?) -> Void = UIAccessibility.post
+    private var liveRegions: [UInt32: (assertive: Bool, text: String?)] = [:]
+    private var accessibility: [UInt32: (element: Bool, added: UIAccessibilityTraits)] = [:]
     public let state = WeltProtocolState()
     public let layoutEngine = WeltLayoutEngine()
     public let motion = WeltNativeMotionController()
@@ -216,6 +227,7 @@ public final class WeltViewTree {
             let (reconcileMs, hierarchyMs) = reconcileUIKit(after: applied)
             let t2 = CACurrentMediaTime()
             layoutNow()
+            announceChanges()
             for op in applied.ops {
                 switch op {
                 case .create(let slot, let gen, _, _, let props), .updateProps(let slot, let gen, _, let props):
@@ -431,6 +443,8 @@ public final class WeltViewTree {
         if !isReset && removedAny {
             let liveSlots = Set(state.nodes.keys)
             for slot in Array(views.keys) where !liveSlots.contains(slot) {
+                liveRegions[slot] = nil
+                accessibility[slot] = nil
                 gestures[slot]?.detach()
                 gestures.removeValue(forKey: slot)
                 nodeStateBits.removeValue(forKey: slot)
@@ -602,6 +616,8 @@ public final class WeltViewTree {
         nodeStateBits.removeAll()
         for (_, v) in views { v.removeFromSuperview() }
         views.removeAll()
+        liveRegions.removeAll()
+        accessibility.removeAll()
         for (_, vc) in presentedSheets { vc.dismiss(animated: false) }
         presentedSheets.removeAll()
         for (_, ac) in presentedAlerts { ac.dismiss(animated: false) }
@@ -1435,56 +1451,104 @@ public final class WeltViewTree {
                                  submit: stringProp(node, "returnKeyType"), limit: intProp(node, "maxLength"))
         }
 
-        // Accessibility (name, role, value, state, custom actions) on real UIKit elements
-        if (node.propFlags & WeltPropFlag.extraAccessibility) != 0 {
+        let hasAccessibility = node.propFlags & WeltPropFlag.extraAccessibility != 0
+            || node.props.keys.contains { $0 == "accessible" || $0.hasPrefix("accessibility") }
+        if hasAccessibility || accessibility[node.slot] != nil {
             applyAccessibility(node: node, view: view)
-        } else if (node.propFlags & WeltPropFlag.testID) != 0, let tid = stringProp(node, "testID") {
+            if !hasAccessibility { accessibility[node.slot] = nil }
+        } else if let tid = stringProp(node, "testID") {
             view.accessibilityIdentifier = tid
         }
     }
 
-    private func applyAccessibility(node: WeltLiveNode, view: UIView) {
-        if let tid = stringProp(node, "testID") {
-            view.accessibilityIdentifier = tid
+    private func regionText(_ node: WeltLiveNode) -> String {
+        var result = node.text
+        for slot in node.children {
+            if let child = state.nodes[slot] { result += regionText(child) }
         }
-        if let label = stringProp(node, "accessibilityLabel") {
-            view.accessibilityLabel = label
-            view.isAccessibilityElement = true
-        }
-        if let hint = stringProp(node, "accessibilityHint") {
-            view.accessibilityHint = hint
-        }
-        if let value = stringProp(node, "accessibilityValue") {
-            view.accessibilityValue = value
-        }
-        if let hidden = boolProp(node, "accessibilityHidden") {
-            view.accessibilityElementsHidden = hidden
-        }
-        if let role = stringProp(node, "accessibilityRole") ?? stringProp(node, "role") {
-            var t = view.accessibilityTraits
-            switch role {
-            case "button": t.insert(.button)
-            case "link": t.insert(.link)
-            case "header", "heading": t.insert(.header)
-            case "image": t.insert(.image)
-            case "text": t.insert(.staticText)
-            case "adjustable", "slider": t.insert(.adjustable)
-            case "search": t.insert(.searchField)
-            case "tab": t.insert(.button); t.insert(.selected)
-            default: break
+        return result
+    }
+
+    private func announceChanges() {
+        for (slot, region) in liveRegions {
+            guard let node = state.nodes[slot] else { continue }
+            let text = regionText(node)
+            guard region.text != text else { continue }
+            liveRegions[slot]?.text = text
+            guard region.text != nil, !text.isEmpty else { continue }
+            if region.assertive, #available(iOS 17, *) {
+                announce(.announcement, NSAttributedString(string: text, attributes: [
+                    .accessibilitySpeechAnnouncementPriority: UIAccessibilityPriority.high
+                ]))
+            } else {
+                announce(.announcement, text)
             }
-            view.accessibilityTraits = t
         }
-        if boolProp(node, "selected") == true {
-            view.accessibilityTraits.insert(.selected)
+    }
+
+    private func spokenValue(_ node: WeltLiveNode, control: UIView) -> String? {
+        var value = stringProp(node, "accessibilityValue")
+        if value == nil, let now = doubleProp(node, "accessibilityValueNow") {
+            if let min = doubleProp(node, "accessibilityValueMin"),
+               let max = doubleProp(node, "accessibilityValueMax"), max > min {
+                value = String(format: "%.0f%%", (now - min) / (max - min) * 100)
+            } else { value = String(format: "%g", now) }
+        }
+        var words = [value].compactMap { $0 }
+        for (key, yes, no, mixed) in stateWords {
+            if control is UISwitch && key == "accessibilityChecked" { continue }
+            if let flag = boolProp(node, key) {
+                if let word = flag ? yes : no { words.append(word) }
+            } else if let mixed, stringProp(node, key) == "mixed" { words.append(mixed) }
+        }
+        return words.isEmpty ? nil : words.joined(separator: ", ")
+    }
+
+    private func applyAccessibility(node: WeltLiveNode, view: UIView) {
+        let slot = node.slot
+        let previous = accessibility[slot] ?? (element: view.isAccessibilityElement, added: [])
+        let role = stringProp(node, "accessibilityRole") ?? stringProp(node, "role")
+        let label = stringProp(node, "accessibilityLabel")
+        view.accessibilityIdentifier = stringProp(node, "testID")
+        view.isAccessibilityElement = boolProp(node, "accessible") ?? (label != nil || previous.element)
+        view.accessibilityHint = stringProp(node, "accessibilityHint")
+        view.accessibilityLanguage = stringProp(node, "accessibilityLanguage")
+        view.accessibilityViewIsModal = boolProp(node, "accessibilityViewIsModal") == true
+        view.accessibilityElementsHidden = boolProp(node, "accessibilityHidden") == true
+        view.accessibilityValue = spokenValue(node, control: view)
+        let own = view is WeltContainerView || view is WeltTextView
+        let base: UIAccessibilityTraits = own ? [] : view.accessibilityTraits.subtracting(previous.added)
+        var traits = base
+        switch role {
+        case "button", "tab": traits.insert(.button)
+        case "link": traits.insert(.link)
+        case "header", "heading": traits.insert(.header)
+        case "image": traits.insert(.image)
+        case "text": traits.insert(.staticText)
+        case "adjustable", "slider": traits.insert(.adjustable)
+        case "search": traits.insert(.searchField)
+        case "checkbox", "radio", "switch":
+            traits.insert(.button)
+            if #available(iOS 17, *) { traits.insert(.toggleButton) }
+        case nil where node.kind == .pressable: traits.insert(.button)
+        default: break
+        }
+        if boolProp(node, "selected") == true { traits.insert(.selected) }
+        if boolProp(node, "disabled") == true { traits.insert(.notEnabled) }
+        view.accessibilityTraits = traits
+        accessibility[slot] = (previous.element, traits.subtracting(base))
+        if traits.contains(.header), let level = intProp(node, "accessibilityLevel"), (1...6).contains(level) {
+            view.accessibilityAttributedLabel = NSAttributedString(string: label ?? collectPlainText(for: node),
+                attributes: [.accessibilityTextHeadingLevel: level])
         } else {
-            view.accessibilityTraits.remove(.selected)
+            view.accessibilityAttributedLabel = nil
+            view.accessibilityLabel = label
         }
-        if boolProp(node, "disabled") == true {
-            view.accessibilityTraits.insert(.notEnabled)
-        } else {
-            view.accessibilityTraits.remove(.notEnabled)
-        }
+        let live = stringProp(node, "accessibilityLiveRegion") ?? (role == "alert" ? "assertive" : role == "status" ? "polite" : nil)
+        if live == "assertive" || live == "polite" {
+            liveRegions[slot] = (live == "assertive", liveRegions[slot]?.text)
+        } else { liveRegions[slot] = nil }
+        view.accessibilityCustomActions = nil
         if let actionNames = stringArrayProp(node, "accessibilityActions"), !actionNames.isEmpty {
             view.accessibilityCustomActions = actionNames.map { name in
                 UIAccessibilityCustomAction(name: name) { [weak self] _ in

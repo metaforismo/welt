@@ -70,8 +70,11 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
     string,
     { controller?: AbortController; promise: Promise<Values>; background: boolean }
   >();
-  const client = async () =>
-    (await app.dataModule!()).createPhoneData({ server: app.phone!.server!, onExternal: app.onExternal });
+  let data: ReturnType<typeof import("./phone-data.js").createPhoneData> | undefined;
+  const client = async () => {
+    const mod = await app.dataModule!();
+    return (data ??= mod.createPhoneData({ server: app.phone!.server!, onExternal: app.onExternal }));
+  };
   function drop(key: string) {
     records.get(key)?.controller?.abort();
     records.delete(key);
@@ -92,7 +95,7 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
         }
       };
       const promise = client().then((c) =>
-        c.load(addressOf(entry), controller?.signal, update, app.modules[page.id], fresh),
+        c.load(addressOf(entry), controller?.signal, update, app.modules[page.id], fresh, key),
       );
       record = { controller, promise, background };
       records.set(key, record);
@@ -107,6 +110,7 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
     for (const stored of saved.keys())
       if (!keys.includes(stored)) {
         drop(stored);
+        data?.status.delete(stored);
         saved.delete(stored);
       }
     const previous = saved.get(key);
@@ -126,7 +130,17 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
       }),
     );
   }
-  return { load, drop, client, activate, refresh, saved };
+  return {
+    load,
+    drop,
+    client,
+    activate,
+    refresh,
+    saved,
+    get status() {
+      return data?.status;
+    },
+  };
 }
 function request(app: AppProps, route: RouteNode, entry: RouteEntry) {
   return Promise.all([
@@ -149,6 +163,14 @@ const Requests = createContext<{
   app: AppProps;
 }>(null!);
 
+const online = { offline: false };
+export function useOffline(): { offline: boolean; savedAt?: number } {
+  const { app, active } = useContext(Requests);
+  const key = useContext(Location)?.key ?? active;
+  const status = app.remote?.status;
+  useLayoutEffect(() => status?.custom(key), [status, key]);
+  return useSyncExternalStore(status?.subscribe ?? (() => () => {}), () => status?.get(key) ?? online);
+}
 export function useParams() {
   return useContext(Location)?.params ?? {};
 }
@@ -471,6 +493,7 @@ function RouteView({
       </>
     );
   }
+  const Notice = app.remote?.status?.Notice;
   const Page = result.page?.default ?? loading?.default;
   if (result.error) return fail(result.error);
   return (
@@ -483,6 +506,9 @@ function RouteView({
         }
       >
         <Actions.Provider value={{ submit, data: action, submission }}>
+          {report && Notice && (
+            <Notice id={key} active={active === key} retry={() => app.remote!.refresh([entry], key)} />
+          )}
           {Page ? <Page address={addressOf(entry)} /> : null}
           {failure && fail(failure.error, failure.retry)}
         </Actions.Provider>

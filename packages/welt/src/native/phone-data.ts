@@ -1,5 +1,7 @@
 import { createClientDeferredRegistry, hydrateDeferredValues } from "../runtime/deferred.js";
 
+import { createElement, useEffect, useRef, useSyncExternalStore } from "react";
+import { network } from "../device/network.js";
 import { files } from "../device/files.js";
 import { createPhoneStore } from "./phone-store.js";
 import { encodeFields, type Fields } from "./html.js";
@@ -17,8 +19,76 @@ export async function plainValues(values: Values): Promise<Values> {
   return (await unwrap(values)) as Values;
 }
 
+function screenStatus() {
+  const listeners = new Set<() => void>();
+  const entries = new Map<string, { offline: true; savedAt: number }>();
+  const custom = new Map<string, number>();
+  const emit = () => listeners.forEach((f) => f());
+  function subscribe(f: () => void) {
+    listeners.add(f);
+    return () => {
+      listeners.delete(f);
+    };
+  }
+  function Notice({ id, active, retry }: { id: string; active: boolean; retry: () => Promise<void> }) {
+    const state = useSyncExternalStore(subscribe, () => entries.get(id));
+    const hidden = useSyncExternalStore(subscribe, () => custom.has(id));
+    const wasActive = useRef(active);
+    const refresh = useRef(retry);
+    refresh.current = retry;
+    useEffect(() => {
+      const back = !wasActive.current && active;
+      wasActive.current = active;
+      if (!active || !state) return;
+      const ask = () => void refresh.current().catch(() => {});
+      if (back) ask();
+      const watch = network({
+        action: "watch",
+        listener: (s) => {
+          if (s.connected) ask();
+        },
+      });
+      if (watch.ok) return watch.value;
+    }, [active, state]);
+    if (!state || hidden) return null;
+    const date = new Date(state.savedAt);
+    const when =
+      date.toDateString() === new Date().toDateString()
+        ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+        : date.toLocaleDateString();
+    return createElement(
+      "small",
+      { role: "status", style: { color: "secondaryLabel" } },
+      "Offline. Last updated " + when + ".",
+    );
+  }
+  return {
+    Notice,
+    subscribe,
+    get: (id: string) => entries.get(id),
+    delete(id: string) {
+      if (entries.delete(id)) emit();
+    },
+    offline(id: string, savedAt: number) {
+      entries.set(id, { offline: true, savedAt });
+      emit();
+    },
+    custom(id: string) {
+      custom.set(id, (custom.get(id) ?? 0) + 1);
+      emit();
+      return () => {
+        const n = custom.get(id)! - 1;
+        if (n) custom.set(id, n);
+        else custom.delete(id);
+        emit();
+      };
+    },
+  };
+}
+
 type Page = () => Promise<{ phoneCache?: boolean }>;
 type Options = {
+  build?: number;
   store?: ReturnType<typeof createPhoneStore>;
   staticAnswers?: Record<string, () => Promise<Values>>;
   server: string;
@@ -29,10 +99,11 @@ type Options = {
 
 export function appData(build: number, staticAnswers: Options["staticAnswers"]) {
   const store = createPhoneStore({ files, now: Date.now, build });
-  return { createPhoneData: (options: Options) => createPhoneData({ ...options, staticAnswers, store }) };
+  return { createPhoneData: (options: Options) => createPhoneData({ ...options, staticAnswers, store, build }) };
 }
 
 export function createPhoneData({
+  build = Date.now(),
   store,
   staticAnswers,
   server,
@@ -40,6 +111,7 @@ export function createPhoneData({
   fetch = globalThis.fetch,
   onExternal,
 }: Options) {
+  const status = screenStatus();
   const headers = { "x-welt-app": buildId || "welt" };
   async function send(address: string, init: RequestInit) {
     try {
@@ -144,23 +216,31 @@ export function createPhoneData({
     update?: (values: Values) => void,
     page?: Page,
     fresh = false,
+    key = address,
   ) {
-    if (fresh && server) return request(address, signal, page);
+    async function fetchPage() {
+      const values = await request(address, signal, page);
+      if (!signal?.aborted) status.delete(key);
+      return values;
+    }
+    if (fresh && server) return fetchPage();
     const saved = await store?.get(address);
     const builtin = staticAnswers?.[address];
     if (saved || builtin) {
       const initial = saved?.values ?? (await builtin!());
       if (server)
-        void request(address, signal, page)
+        void fetchPage()
           .then(plainValues)
           .then((next) => {
             if (JSON.stringify(next) !== JSON.stringify(initial)) update?.(next);
           })
-          .catch(() => {});
+          .catch(() => {
+            if (!signal?.aborted) status.offline(key, saved?.savedAt ?? build);
+          });
       return initial;
     }
     if (!server) throw { [Symbol.for("welt.notFound")]: true };
-    return request(address, signal, page);
+    return fetchPage();
   }
   async function submit(address: string, fields: Fields) {
     if (!/^\/(?!\/)/.test(address) || address.includes("\\")) throw Error("Invalid form address.");
@@ -191,5 +271,5 @@ export function createPhoneData({
     }
     return result as { actionData?: unknown; __weltRedirect?: string; external?: boolean };
   }
-  return { load, submit };
+  return { load, submit, status };
 }

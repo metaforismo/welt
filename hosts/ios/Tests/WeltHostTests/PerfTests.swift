@@ -70,6 +70,17 @@ final class PerfTests: XCTestCase {
             precondition(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) == 0)
             return Double(time.tv_sec) * 1000 + Double(time.tv_nsec) / 1_000_000
         }
+        func usage() -> rusage_info_v4 {
+            var result = rusage_info_v4()
+            let status = withUnsafeMutablePointer(to:&result) { pointer in
+                pointer.withMemoryRebound(to:rusage_info_t?.self,capacity:1) {
+                    proc_pid_rusage(getpid(),RUSAGE_INFO_V4,$0)
+                }
+            }
+            XCTAssertEqual(status,0)
+            return result
+        }
+        let before = usage()
         let cpuStart = threadMilliseconds()
         let t0 = CFAbsoluteTimeGetCurrent()
         let decoded = decodeWeltCommit(buf)
@@ -129,6 +140,9 @@ final class PerfTests: XCTestCase {
         }
         let t4 = CFAbsoluteTimeGetCurrent()
         let cpuMs = threadMilliseconds() - cpuStart
+        let after = usage()
+        XCTAssertGreaterThan(after.ri_instructions,before.ri_instructions)
+        print("PERF_USAGE before=\(before.ri_instructions) after=\(after.ri_instructions) instructions=\(after.ri_instructions &- before.ri_instructions) footprint=\(before.ri_phys_footprint):\(after.ri_phys_footprint)")
         let decodeMs = (t1 - t0) * 1000.0
         let applyMs = (t2 - t1) * 1000.0
         let buildMs = (t3 - t2) * 1000.0

@@ -36,6 +36,14 @@ public final class WeltJSEngine: NSObject {
     public weak var delegate: WeltJSEngineDelegate?
     public let isDevelopment: Bool
 
+    private static let appSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = .shared
+        return URLSession(configuration: config)
+    }()
+
     private var thread: Thread?
     private var runLoop: CFRunLoop?
     private let readySem = DispatchSemaphore(value: 0)
@@ -405,7 +413,8 @@ public final class WeltJSEngine: NSObject {
             if !body.isNull && !body.isUndefined && method.uppercased() != "GET" && method.uppercased() != "HEAD" {
                 req.httpBody = body.toString()?.data(using: .utf8)
             }
-            URLSession.shared.dataTask(with: req) { data, response, error in
+            let session = req.value(forHTTPHeaderField: "x-welt-app") == nil ? URLSession.shared : Self.appSession
+            session.dataTask(with: req) { data, response, error in
                 if let error {
                     finish(false, error.localizedDescription)
                     return

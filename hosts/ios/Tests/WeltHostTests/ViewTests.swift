@@ -102,5 +102,16 @@ final class ViewTests: XCTestCase {
         XCTAssertTrue(output.hasPrefix("[true,null,null,"))
         XCTAssertTrue(output.contains("2-true"), output)
     }
+    func testAppCache() throws {
+        for app in [true, false] {
+            let (url, output) = try fetchPair(headers: "Cache-Control: max-age=600", app: app)
+            var request = URLRequest(url: url)
+            if app { request.setValue("test", forHTTPHeaderField: "X-Welt-App") }
+            let cached = URLCache.shared.cachedResponse(for: request)
+            XCTAssertEqual(output.contains("2-false"), app, output)
+            XCTAssertEqual(cached == nil, app)
+            URLCache.shared.removeCachedResponse(for: request)
+        }
+    }
 }
 #endif

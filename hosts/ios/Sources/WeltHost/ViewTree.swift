@@ -1041,6 +1041,12 @@ public final class WeltViewTree {
         let styles = resolved.records
         let cwhtEval = resolved.cwhtEval
 
+        let edges = UIEdgeInsets(top: CGFloat(max(0, styles[27]?.floatValue ?? 0)),
+                                 left: CGFloat(max(0, styles[30]?.floatValue ?? 0)),
+                                 bottom: CGFloat(max(0, styles[29]?.floatValue ?? 0)),
+                                 right: CGFloat(max(0, styles[28]?.floatValue ?? 0)))
+        view.weltBorder(edges, color: WeltColorResolver.resolve(styles[44]))
+
         // Visual styles (skip dictionary lookups completely when styles is empty)
         if !styles.isEmpty {
             if let bg = WeltColorResolver.resolve(styles[42]) {
@@ -1048,18 +1054,6 @@ public final class WeltViewTree {
             } else if (node.kind == .view || node.kind == .pressable) && view.backgroundColor != nil && view.backgroundColor != .clear {
                 view.backgroundColor = .clear
             }
-            if let bc = WeltColorResolver.resolve(styles[44]) {
-                view.layer.borderColor = bc.cgColor
-            }
-            if styles[27] != nil || styles[28] != nil || styles[29] != nil || styles[30] != nil {
-                let bw = max(styles[27]?.floatValue ?? 0, styles[28]?.floatValue ?? 0, styles[29]?.floatValue ?? 0, styles[30]?.floatValue ?? 0)
-                if view.layer.borderWidth != CGFloat(bw) {
-                    view.layer.borderWidth = CGFloat(bw)
-                }
-            } else if view.layer.borderWidth != 0 {
-                view.layer.borderWidth = 0
-            }
-
             if let radius = styles[45]?.floatValue {
                 let rVal = max(0, Double(radius))
                 if allowCwhtAnimation, let ce = cwhtEval, ce.shouldAnimate {
@@ -1784,6 +1778,7 @@ public final class WeltViewTree {
             } else if entry.view.frame != rect {
                 entry.view.frame = rect
             }
+            entry.view.weltLayoutBorder()
             if entry.isScroll, let sv = entry.view as? WeltScrollView {
                 let contentSz = layoutEngine.contentSize(for: entry.lid)
                 let cw = max(rect.width, contentSz.width)

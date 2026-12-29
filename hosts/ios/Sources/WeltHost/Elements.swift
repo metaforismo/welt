@@ -72,6 +72,16 @@ public final class WeltContainerView: UIView, WeltNodeView {
     public var baseOpacity: CGFloat = 1.0
     public var onPressStateChange: ((Bool) -> Void)?
 
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        weltLayoutBorder()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        weltLayoutBorder()
+    }
+
     public func configureEvents(mask: UInt32) {
         let wantsPress = (mask & (1 << 0)) != 0
         let wantsLongPress = (mask & (1 << 1)) != 0
@@ -225,6 +235,7 @@ public final class WeltTextView: UILabel, WeltNodeView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        weltLayoutBorder()
         if let tv = selectableView, !tv.isHidden {
             tv.frame = bounds
         }

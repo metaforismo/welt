@@ -227,12 +227,11 @@ const table: Record<string,Parser> = {
     if (p.length === 1) return {flex:number(String(v))};
     if (p.length === 2 || p.length === 3) return {flexGrow:number(p[0]!),flexShrink:number(p[1]!),flexBasis:dimension(p[2] ?? 0,c,"flexBasis")};
   },
-  border(v,c) {
-    const p = parts(String(v));
+  borderStyle(v,c,k) {
     if (v === "none") return {borderWidth:0};
-    if (p[1] !== "solid" || p.length > 3) return;
-    const color = colour(p[2] ?? "currentColor",c);
-    if (color !== undefined) return {borderWidth:length(p[0]!,c,"borderWidth"),borderColor:color};
+    if (v === "dashed" || v === "dotted") c.onUnknown(k);
+    else if (v !== "solid") return;
+    return {};
   },
   boxShadow(v,c) {
     if (v === "none") return {shadowOpacity:0};
@@ -255,6 +254,15 @@ const table: Record<string,Parser> = {
 function names(list: string, parse: Parser) {
   for (const key of list.split(" ")) table[key] = parse;
 }
+names("border borderTop borderRight borderBottom borderLeft borderInlineStart borderInlineEnd borderBlockStart borderBlockEnd",(v,c,k)=>{
+  const width = k.replace("BlockStart","Top").replace("BlockEnd","Bottom")
+    .replace("InlineStart",c.rtl?"Right":"Left").replace("InlineEnd",c.rtl?"Left":"Right")+"Width";
+  if (v === "none") return {[width]:0};
+  const p = parts(String(v));
+  if (p.length > 3 || !table.borderStyle!(p[1]!,c,k) || p[1] === "none") return;
+  const color = colour(p[2] ?? "currentColor",c);
+  if (color !== undefined) return {[width]:length(p[0]!,c,width),borderColor:color};
+});
 names("color backgroundColor borderColor shadowColor tintColor",(v,c,k)=>{
   const result = colour(v,c);
   if (result !== undefined) return {[k]:result};
@@ -312,6 +320,10 @@ export function cssToNative(style: WeltStyleObject, context: Context): WeltStyle
   if (ink?.color != null) c.color = ink.color;
   for (const key of Object.keys(style)) {
     const result = key === "fontSize" ? font : key === "color" ? ink : parse(key);
+    if (result?.borderColor != null && out.borderColor != null && result.borderColor !== out.borderColor) {
+      context.onUnknown("borderColor");
+      delete result.borderColor;
+    }
     if (result) Object.assign(out,result);
     else context.onUnknown(key);
   }

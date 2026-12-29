@@ -51,6 +51,8 @@ try {
 }
 ```
 
+Phone borders support physical and logical sides. All sides share the first color, and dotted or dashed lines appear solid.
+
 ## Native-only seams
 
 - Phone tests run through the same `screen.open`, `tap`, `type`, `choose`, `see`, `gone`, `back`, `scroll`, and `picture` language as web tests (`welt test --target all`).

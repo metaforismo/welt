@@ -393,3 +393,100 @@ test("waiting: production hides raw errors", async (t) => {
   assert.ok(labels().includes("This screen could not be opened."));
   assert.ok(!labels().includes("private"));
 });
+import * as phone from "../../packages/welt/dist/native/phone-router.js";
+import { execFileSync } from "node:child_process";
+const links = { scheme: "myapp", domains: ["shop.example"] };
+test("outside: addresses and invalid input", (t) => {
+  const open = (url) => phone.openAddress(url, links);
+  assert.equal(open("myapp://items/3?x=1"), "/items/3?x=1");
+  assert.equal(open("myapp:///items/3"), "/items/3");
+  assert.equal(open("https://shop.example/items/3#part"), "/items/3#part");
+  const warnings = t.mock.method(console, "warn", () => {});
+  const bad = [
+    "https://other.example/x",
+    "other://items",
+    "javascript:alert(1)",
+    "https://user@shop.example/",
+    "https://shop.example:443",
+    "myapp://items:90",
+    "myapp://items/../x",
+    "myapp://items/%2e%2e",
+    "myapp://x/%ff",
+    "myapp://x/" + "a".repeat(2048),
+    "myapp:////evil",
+    null,
+    {},
+  ];
+  for (const value of bad) assert.equal(open(value), null);
+  assert.equal(warnings.mock.callCount(), bad.length);
+  for (let i = 0; i < 300; i++)
+    assert.doesNotThrow(() =>
+      open(String.fromCharCode(...Array.from({ length: i }, () => Math.random() * 65536))),
+    );
+});
+test("outside: cold, warm after sheet and web only", async (t) => {
+  const external = [];
+  const { wait, labels, router, app } = await mount(
+    t,
+    {
+      _layout:
+        'import {Tabs} from "welt";export default ()=> <Tabs items={[{id:"home",label:"Home",href:"/"},{id:"items",label:"Items",href:"/items"}]}/>',
+      index: "export default ()=> <p>Home page</p>",
+      items: "export default ()=> <p>List</p>",
+      "items/[id]": 'import {useParams} from "welt";export default ()=> <p>Item {useParams().id}</p>',
+      "browser.web": "export default ()=> null",
+    },
+    undefined,
+    "myapp://items/3",
+    { ...links, onExternal: (url) => external.push(url) },
+  );
+  await wait(() => labels().includes("Item 3"));
+  const r = router();
+  r.navigate("/", { presentation: "sheet" });
+  assert.equal(r.getState().sheets.length, 1);
+  r.onOpen("https://shop.example/items/4");
+  await wait(() => labels().includes("Item 4"));
+  assert.equal(r.getState().sheets.length, 0);
+  assert.deepEqual(
+    r.getState().tabs[1].stack.map((e) => e.pathname),
+    ["/items", "/items/4"],
+  );
+  const state = r.getState();
+  assert.ok(app.webOnly.includes("/browser"));
+  r.onOpen("myapp://browser?q=1");
+  r.navigate("/browser");
+  assert.deepEqual(external, ["https://shop.example/browser?q=1", "https://shop.example/browser"]);
+  assert.equal(r.getState(), state);
+});
+test("outside: check prints web only lines or exactly one JSON document", (t) => {
+  const root = mkdtempSync(resolve(".app-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "app"));
+  for (const name of ["index", "browser.web", "print.web"])
+    writeFileSync(join(root, "app", name + ".tsx"), "export default ()=>null");
+  const check = (...args) =>
+    execFileSync(process.execPath, [resolve("packages/welt/dist/cli/bin.js"), "check", "--no-types", ...args], {
+      cwd: root,
+      encoding: "utf8",
+    });
+  const result = JSON.parse(check("--json"));
+  assert.ok(result.ok);
+  assert.deepEqual(result.webOnly, ["/browser", "/print"]);
+  assert.deepEqual(check().trim().split("\n").slice(-2), ["Web only: /browser", "Web only: /print"]);
+});
+test("outside: dynamic web-only page preserves the current stack", async (t) => {
+  const external = [];
+  const { wait, labels, router } = await mount(
+    t,
+    { index: "export default ()=> <p>Start</p>", "posts/[id].web": "export default ()=> null" },
+    undefined,
+    "/",
+    { ...links, onExternal: (url) => external.push(url) },
+  );
+  await wait(() => labels().includes("Start"));
+  const r = router(),
+    state = r.getState();
+  r.navigate("/posts/3?q=test");
+  assert.deepEqual(external, ["https://shop.example/posts/3?q=test"]);
+  assert.equal(r.getState(), state);
+});

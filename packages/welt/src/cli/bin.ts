@@ -242,8 +242,9 @@ async function main(): Promise<void> {
             routeCount: res.routeCount,
             apiRouteCount: res.apiRouteCount,
             diagnostics: res.diagnostics,
+            webOnly: res.webOnly,
           },
-          summary,
+          [summary, ...res.webOnly.map((path) => "Web only: " + path)].join("\n"),
         );
         process.exit(res.ok ? EXIT_OK : EXIT_ERROR);
       }

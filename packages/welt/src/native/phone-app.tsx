@@ -22,7 +22,7 @@ import {
 import { jsx, jsxs } from "react/jsx-runtime";
 import { createMatcher } from "../router/core/matcher.js";
 import type { RouteNode, RouteTree } from "../router/core/types.js";
-import { createPhoneRouter } from "./phone-router.js";
+import { createPhoneRouter, type AddressOptions } from "./phone-router.js";
 import {
   RouterProvider,
   SheetOutlet,
@@ -40,12 +40,12 @@ interface PageModule {
   default: ComponentType<{ error?: unknown; retry?: () => void; address?: string }>;
   meta?: readonly { title?: string }[] | ((context: { data: unknown }) => readonly { title?: string }[]);
 }
-interface AppProps {
+interface AppProps extends AddressOptions {
   tree: RouteTree;
   modules: Record<string, () => Promise<PageModule>>;
   address: string;
   loadData?: (route: RouteNode, params: RouteEntry["params"], search: RouteEntry["search"]) => unknown;
-  onRouter?: (router: RouterStore) => void;
+  onRouter?: (router: ReturnType<typeof createPhoneRouter>) => void;
 }
 type Tab = { id: string; label: string; href: string; icon?: string; badge?: string };
 type Frame = { before?: ReactNode; after?: ReactNode; items?: Tab[] };
@@ -552,7 +552,7 @@ function Navigation({
 }
 
 export function PhoneApp(app: AppProps) {
-  const initial = useMemo(() => createPhoneRouter(app.tree, app.address), [app.tree, app.address]);
+  const initial = useMemo(() => createPhoneRouter(app.tree, app.address, app), [app.tree, app.address]);
   const router = initial;
   const state = useSyncExternalStore(router.subscribe, router.getState);
   const root = app.tree.layouts._layout;

@@ -42,12 +42,14 @@ export function phoneAppPlugin(root: string, node = false): Plugin {
       const web = await discoverRouteTree(config);
       const paths = new Set(phone.routes.map((route) => route.fullPattern));
       const webOnly = web.routes.map((route) => route.fullPattern).filter((path) => !paths.has(path));
+      const webSegments = web.routes.filter((r) => webOnly.includes(r.fullPattern)).map((r) => r.segments);
       const nodes = Object.values(phone.byId)
         .filter((node) => node.kind !== "api" && node.kind !== "middleware")
         .map((node) => ({ ...node, ...(/\.native\.\w+$/.test(node.file) && { native: true }), middlewares: [] }));
       const byId = Object.fromEntries(nodes.map((node) => [node.id, node]));
       const tree = {
         ...phone,
+        ...(webSegments.length && { webSegments }),
         layouts: Object.fromEntries(Object.entries(phone.layouts).map(([k, v]) => [k, byId[v.id]])),
         routes: phone.routes.map((route) => byId[route.id]),
         byId,
@@ -69,7 +71,7 @@ export function phoneAppPlugin(root: string, node = false): Plugin {
             : `import { createElement } from "react";
         import Reconciler from "react-reconciler";
         import { mountNativeApp } from ${JSON.stringify(renderer)};
-        globalThis.__weltMountedApp = mountNativeApp(createElement(PhoneApp, {tree, modules, address:"/"}), undefined, Reconciler);`
+        globalThis.__weltMountedApp = mountNativeApp(createElement(PhoneApp, {tree, modules, webOnly, address:"/"}), undefined, Reconciler);`
         }`;
     },
     transform(code, id) {

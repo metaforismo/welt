@@ -20,6 +20,7 @@ export interface CheckDiagnostic {
 }
 
 export interface CheckResult {
+  readonly webOnly: string[];
   readonly ok: boolean;
   readonly root: string;
   readonly routeCount: number;
@@ -103,9 +104,13 @@ export async function runCheck(
   const absRoot = resolve(config.root);
   const diagnostics: CheckDiagnostic[] = [];
   let tree: RouteTree;
+  let webOnly: string[];
 
   try {
     tree = await discoverRouteTree(config);
+    const phone = await discoverRouteTree(config, { platform: "ios" });
+    const paths = new Set(phone.routes.map((route) => route.fullPattern));
+    webOnly = tree.routes.map((route) => route.fullPattern).filter((path) => !paths.has(path));
   } catch (err) {
     if (err instanceof RouteTreeError) {
       diagnostics.push({
@@ -116,7 +121,7 @@ export async function runCheck(
         column: 1,
         message: err.message,
       });
-      return { ok: false, root: absRoot, routeCount: 0, apiRouteCount: 0, diagnostics };
+      return { ok: false, webOnly: [], root: absRoot, routeCount: 0, apiRouteCount: 0, diagnostics };
     }
     throw err;
   }
@@ -206,6 +211,7 @@ export async function runCheck(
   const hasError = diagnostics.some((d) => d.severity === "error");
   return {
     ok: !hasError,
+    webOnly,
     root: absRoot,
     routeCount: tree.routes.length,
     apiRouteCount: tree.apiRoutes.length,

@@ -1,0 +1,17 @@
+[package]
+name = "welt-layout"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Clean-room CSS Flexbox and Block layout engine for Welt (C library + WASM)."
+
+[lib]
+name = "welt_layout"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

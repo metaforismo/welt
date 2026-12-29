@@ -1,0 +1,4 @@
+module CWeltLayout {
+    header "welt_layout.h"
+    export *
+}

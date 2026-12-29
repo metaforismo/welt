@@ -663,6 +663,7 @@ public final class WeltViewTree {
                     guard let self, let live = self.state.nodes[node.slot] else { return }
                     self.layoutSubtree(rootSlots: live.children, in: vc.contentRoot, size: size)
                 }
+                vc.barEvent = { [weak self] in self?.emitEvent?($0, $1, $2, $3) }
                 navScreens[node.slot] = vc
             }
             return
@@ -858,6 +859,7 @@ public final class WeltViewTree {
     }
 
     private func configureNavScreen(node: WeltLiveNode, vc: WeltScreenViewController) {
+        vc.configureBarItems(stringProp(node, "barItems"))
         vc.title = stringProp(node, "title")
         let largeTitle = boolProp(node, "largeTitle") ?? false
         vc.navigationItem.largeTitleDisplayMode = largeTitle ? .always : .never

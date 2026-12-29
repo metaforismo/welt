@@ -71,6 +71,8 @@ These rules apply to siblings of Tabs, Slot, Outlet and Stack in a shared layout
 | `data-phone="content"` or `data-phone="hidden"` | Keep the element in the page or omit it, respectively. |
 | `_layout.native.tsx` | Draw the layout as written. |
 
+Leading actions sit beside Back. Trailing actions follow page order, and disabled menu items stay visible.
+
 Each screen mounts its own copy of a nested layout.
 Put state shared by several screens in the root layout or above it.
 Returning to a screen restores its own layout state.

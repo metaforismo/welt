@@ -7,6 +7,71 @@ public final class WeltScreenViewController: UIViewController {
     public let gen: UInt32
     public let screenKey: String
     public let contentRoot = UIView()
+    var barEvent: WeltEventEmitter?
+    private var lastBarItems: String?
+
+    private func sendBarChange(_ id: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["id": id]) else { return }
+        barEvent?(slot, gen, "change", String(decoding: data, as: UTF8.self))
+    }
+
+    @objc private func pressItem(_ sender: UIBarButtonItem) {
+        if sender.isEnabled, let id = sender.accessibilityIdentifier { sendBarChange(id) }
+    }
+
+    func configureBarItems(_ raw: String?) {
+        guard raw != lastBarItems else { return }
+        lastBarItems = raw
+        var left = [UIBarButtonItem](), right = [UIBarButtonItem]()
+        var invalid = false
+        defer {
+            navigationItem.leftItemsSupplementBackButton = true
+            navigationItem.leftBarButtonItems = left
+            navigationItem.rightBarButtonItems = Array(right.reversed())
+            #if DEBUG
+            if invalid { print("Welt: skipped invalid barItems. Supply up to eight named items with IDs and titles of at most 100 characters.") }
+            #endif
+        }
+        guard let raw else { return }
+        guard let rows = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [Any] else {
+            invalid = true
+            return
+        }
+        func parse(_ row: Any) -> (id: String, title: String, image: UIImage?, disabled: Bool, leading: Bool, items: [Any]?)? {
+            guard let item = row as? [String: Any], let id = item["id"] as? String, !id.isEmpty,
+                  let title = item["title"] as? String, title.count <= 100,
+                  item["items"] == nil || item["items"] is [Any] else { invalid = true; return nil }
+            var symbol = item["icon"] as? String
+            if title == "More" {
+                if #available(iOS 26, *) { symbol = "ellipsis" } else { symbol = "ellipsis.circle" }
+            }
+            return (id, title, symbol.flatMap { UIImage(systemName: $0) }, item["disabled"] as? Bool == true,
+                    item["side"] as? String == "leading", item["items"] as? [Any])
+        }
+        invalid = rows.count > 8
+        for row in rows.prefix(8) {
+            guard let item = parse(row) else { continue }
+            let button = UIBarButtonItem(title: item.image == nil ? item.title : nil, style: .plain,
+                                         target: self, action: #selector(pressItem(_:)))
+            button.image = item.image
+            button.accessibilityLabel = item.title
+            button.accessibilityIdentifier = item.id
+            button.isEnabled = !item.disabled
+            if let entries = item.items {
+                if entries.count > 8 { invalid = true }
+                button.target = nil
+                button.action = nil
+                button.menu = UIMenu(children: entries.prefix(8).compactMap { entry -> UIAction? in
+                    guard let child = parse(entry) else { return nil }
+                    return UIAction(title: child.title, image: child.image, identifier: UIAction.Identifier(child.id),
+                                    attributes: child.disabled ? .disabled : []) { [weak self] _ in
+                        self?.sendBarChange(child.id)
+                    }
+                })
+            }
+            if item.leading { left.append(button) } else { right.append(button) }
+        }
+    }
     public var onLayoutBoundsChange: ((CGSize, UIEdgeInsets) -> Void)?
 
     public init(slot: UInt32, gen: UInt32, screenKey: String) {

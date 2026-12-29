@@ -316,3 +316,74 @@ extension ViewTests {
     }
 }
 #endif
+
+#if canImport(UIKit)
+extension ViewTests {
+    func testReuseUploadAndCancel() throws {
+        let options = NWParameters.tcp
+        options.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:.any)
+        let listener = try NWListener(using:options)
+        let ready = expectation(description:"ready")
+        let closed = expectation(description:"cancel closes connection")
+        var connections = 0, requests = 0, uploaded = 0
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        func receive(_ connection: NWConnection, _ header: Data = Data(), _ remaining: Int? = nil) {
+            connection.receive(minimumIncompleteLength:1,maximumLength:65536) { data,_,_,_ in
+                guard let data, !data.isEmpty else { return }
+                let left: Int
+                if let remaining { left = remaining - data.count }
+                else {
+                    let bytes = header + data
+                    guard let end = bytes.range(of:Data("\r\n\r\n".utf8)) else {
+                        if bytes.count < 8192 { receive(connection,bytes) }
+                        return
+                    }
+                    let lines = String(decoding:bytes[..<end.lowerBound],as:UTF8.self).lowercased().components(separatedBy:"\r\n")
+                    let length = lines.first { $0.hasPrefix("content-length: ") }.flatMap { Int($0.dropFirst(16)) } ?? 0
+                    uploaded += length
+                    left = length - bytes.count + end.upperBound
+                }
+                if left > 0 { receive(connection,Data(),left); return }
+                requests += 1
+                let last = requests == 8
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Content-Type-Options: nosniff\r\nContent-Length: \(last ? 99999 : 2)\r\nCache-Control: no-store\r\n\r\nOK"
+                connection.send(content:Data(response.utf8),completion:.contentProcessed { _ in
+                    if last {
+                        connection.receive(minimumIncompleteLength:1,maximumLength:1) { _,_,done,error in
+                            if done || error != nil { closed.fulfill() }
+                        }
+                    } else { receive(connection) }
+                })
+            }
+        }
+        listener.newConnectionHandler = { c in connections += 1; c.start(queue:.main); receive(c) }
+        listener.start(queue:.main)
+        defer { listener.cancel() }
+        wait(for:[ready],timeout:5)
+        let port = try XCTUnwrap(listener.port)
+        let engine = WeltJSEngine(), probe = Probe()
+        engine.delegate = probe
+        engine.start()
+        defer { engine.stop() }
+        engine.evaluate(script:"""
+        (async()=>{
+          const url = "http://127.0.0.1:\(port)/";
+          for (let i=0;i<6;i++) await (await fetch(url)).text();
+          const form = new FormData();
+          form.append("file",new Blob([new Uint8Array(8*1024*1024)]),"bytes");
+          let peak=0, total=0;
+          const write=globalThis.__weltUpload;
+          globalThis.__weltUpload=(chunk)=>{peak=Math.max(peak,chunk.length);total+=chunk.length;return write(chunk)};
+          await (await fetch(url,{method:"POST",body:form})).text();
+          const response=await fetch(url);
+          await response.body.cancel();
+          console.log([peak,total>8388608].join("|"));
+        })().catch(e=>console.log(String(e)));
+        """)
+        wait(for:[probe.done,closed],timeout:20)
+        XCTAssertEqual(probe.output,"262144|true")
+        XCTAssertGreaterThan(uploaded,8388608)
+        XCTAssertEqual(connections,1)
+    }
+}
+#endif

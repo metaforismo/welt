@@ -133,3 +133,5 @@ A disclosure such as `<details><summary style={{ transitionDuration: "200ms" }}>
 Touching a local `<Link href="/items">Items</Link>` starts its data request. A tap within five seconds uses that request. Scrolling cancels it. Set `prefetch={false}` to wait for the tap.
 
 Set `phone: { scheme: "shop", domains: ["shop.example"] }` in the project configuration. Both `shop://items/3` and `https://shop.example/items/3` select the item route. Universal links also require a signed app and the domain’s Apple association file.
+
+The host reuses separate sessions for app data and page requests. For `const form = new FormData(); form.append("file", blob, "photo.jpg")`, a multipart body over 1 MB crosses the bridge in chunks of at most 256 KB before upload from a temporary file.

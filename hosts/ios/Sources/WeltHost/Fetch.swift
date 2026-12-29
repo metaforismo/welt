@@ -8,6 +8,15 @@ final class WeltFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var uploads = [Int: URL]()
     private weak var engine: WeltJSEngine?
 
+    private lazy var pageSession = URLSession(configuration:.default,delegate:self,delegateQueue:queue)
+    private lazy var appSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = .shared
+        return URLSession(configuration:config,delegate:self,delegateQueue:queue)
+    }()
+
     init(engine: WeltJSEngine) {
         self.engine = engine
         queue.maxConcurrentOperationCount = 1
@@ -17,31 +26,23 @@ final class WeltFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         engine?.receiveFetch(id,kind,value)
     }
 
-    func start(_ id: Int, _ address: String, _ method: String, _ headers: [String:String], _ body: String) {
+    func start(_ id: Int, _ address: String, _ method: String, _ headers: [String:String], _ body: String, file: URL?) {
         queue.addOperation { [self] in
-            guard let url = URL(string: address) else { send(id,"error","Invalid URL"); return }
+            guard let url = URL(string: address) else {
+                if let file { try? FileManager.default.removeItem(at:file) }
+                send(id,"error","Invalid URL")
+                return
+            }
             var req = URLRequest(url:url)
             req.httpMethod = method
             for (key,value) in headers { req.setValue(value,forHTTPHeaderField:key) }
-            let config = URLSessionConfiguration.default
-            if req.value(forHTTPHeaderField:"x-welt-app") != nil {
-                config.urlCache = nil
-                config.requestCachePolicy = .reloadIgnoringLocalCacheData
-                config.httpCookieStorage = .shared
-            }
-            let session = URLSession(configuration:config,delegate:self,delegateQueue:queue)
-            defer { session.finishTasksAndInvalidate() }
+            let session = req.value(forHTTPHeaderField:"x-welt-app") == nil ? pageSession : appSession
             let task: URLSessionTask
-            let bytes = Data(base64Encoded:body)
-            if let bytes, bytes.count > 1_048_576,
-               req.value(forHTTPHeaderField:"Content-Type")?.lowercased().hasPrefix("multipart/form-data") == true {
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                do { try bytes.write(to:file,options:.atomic) }
-                catch { send(id,"error","Upload preparation failed"); return }
+            if let file {
                 uploads[id] = file
                 task = session.uploadTask(with:req,fromFile:file)
             } else {
-                if method != "GET" && method != "HEAD" { req.httpBody = bytes }
+                if method != "GET" && method != "HEAD" { req.httpBody = Data(base64Encoded:body) }
                 task = session.dataTask(with:req)
             }
             tasks[id] = task
@@ -59,7 +60,7 @@ final class WeltFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         }
     }
 
-    func stop() { queue.addOperation { [self] in tasks.values.forEach { $0.cancel() } } }
+    func stop() { queue.addOperation { [self] in appSession.invalidateAndCancel(); pageSession.invalidateAndCancel() } }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {

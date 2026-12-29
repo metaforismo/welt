@@ -78,6 +78,14 @@ extension WeltJSEngine {
             chunks.push(bytes(header+'\r\n\r\n'),bytes(v),bytes('\r\n'));
           }
           chunks.push(bytes('--'+boundary+'--\r\n'));
+          if (chunks.reduce((n,part)=>n+part.length,0)>1048576) {
+            for (const part of chunks) {
+              for (let i=0;i<part.length;i+=262144) {
+                if (!__weltUpload(part.subarray(i,i+262144))) throw new Error('Upload preparation failed');
+              }
+            }
+            return '';
+          }
           body = join(chunks);
         } else if (body instanceof Blob && body.type) type(body.type);
         const data = bytes(body);
@@ -146,6 +154,7 @@ extension WeltJSEngine {
         if (opts.body != null && (method === 'GET' || method === 'HEAD'))
           throw new TypeError('Request with GET/HEAD method cannot have body.');
         for (const k of Object.keys(opts.headers || {})) headers[k] = String(opts.headers[k]);
+        const url = String(input?.url ?? input);
         const payload = opts.body == null ? '' : encode(opts.body,headers);
         const id = ++next, body = new ReadableStream(id);
         async function collect() {
@@ -191,7 +200,7 @@ extension WeltJSEngine {
           }
           requests.set(id,receive);
           signal?.addEventListener('abort',abort);
-          __weltFetchNative(id,String(input?.url ?? input),method,headers,payload);
+          __weltFetchNative(id,url,method,headers,payload);
         });
       };
     })(globalThis);

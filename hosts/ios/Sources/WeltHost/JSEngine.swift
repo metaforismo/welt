@@ -39,6 +39,15 @@ public final class WeltJSEngine: NSObject {
     public weak var delegate: WeltJSEngineDelegate?
     public let isDevelopment: Bool
 
+    private var upload: (url:URL, handle:FileHandle)?
+    private func finishUpload() -> URL? {
+        defer { upload = nil }
+        try? upload?.handle.close()
+        return upload?.url
+    }
+    private func discardUpload() {
+        if let file = finishUpload() { try? FileManager.default.removeItem(at:file) }
+    }
     private lazy var fetch = WeltFetch(engine:self)
     func receiveFetch(_ id: Int, _ kind: String, _ value: Any) {
         performOnJSThread { [weak self] in
@@ -87,6 +96,7 @@ public final class WeltJSEngine: NSObject {
                 timer.invalidate()
             }
             self.timers.removeAll()
+            self.discardUpload()
             self.fetch.stop()
             self.sqliteRegistry.closeAll()
             self.context = nil
@@ -411,8 +421,32 @@ public final class WeltJSEngine: NSObject {
         ctx.setObject(deviceUnsubBlock, forKeyedSubscript: "__weltDeviceUnsubscribe" as NSString)
 
         // Native fetch backed by URLSession
+        // Consume each view synchronously before JavaScriptCore can move its backing store.
+        let write: @convention(block) (JSValue) -> Bool = { [weak self] value in
+            guard let self, let ctx = self.context?.jsGlobalContextRef else { return false }
+            var error: JSValueRef?
+            guard JSValueGetTypedArrayType(ctx,value.jsValueRef,&error) == kJSTypedArrayTypeUint8Array,
+                  let object = JSValueToObject(ctx,value.jsValueRef,&error) else { self.discardUpload(); return false }
+            let length = JSObjectGetTypedArrayByteLength(ctx,object,&error)
+            let offset = JSObjectGetTypedArrayByteOffset(ctx,object,&error)
+            guard length <= 262144, let base = JSObjectGetTypedArrayBytesPtr(ctx,object,&error) else {
+                self.discardUpload()
+                return false
+            }
+            do {
+                if self.upload == nil {
+                    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try Data().write(to:file,options:.withoutOverwriting)
+                    do { self.upload = (file,try FileHandle(forWritingTo:file)) }
+                    catch { try? FileManager.default.removeItem(at:file); throw error }
+                }
+                try self.upload?.handle.write(contentsOf:UnsafeRawBufferPointer(start:base.advanced(by:offset),count:length))
+                return true
+            } catch { self.discardUpload(); return false }
+        }
+        ctx.setObject(write,forKeyedSubscript:"__weltUpload" as NSString)
         let fetchBlock: @convention(block) (Int, String, String, [String:String], String) -> Void = {
-            [weak self] id,url,method,headers,body in self?.fetch.start(id,url,method,headers,body)
+            [weak self] id,url,method,headers,body in self?.fetch.start(id,url,method,headers,body,file:self?.finishUpload())
         }
         let consume: @convention(block) (Int,Int) -> Void = { [weak self] id,count in self?.fetch.consume(id,count) }
         ctx.setObject(fetchBlock, forKeyedSubscript: "__weltFetchNative" as NSString)

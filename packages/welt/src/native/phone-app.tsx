@@ -9,6 +9,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useRef,
   useLayoutEffect,
   useMemo,
   useState,
@@ -256,7 +257,7 @@ export function Icon(_props: { name: string }) {
   return null;
 }
 
-function layoutBars(frame: Frame, router: RouterStore) {
+function layoutBars(frame: Frame, router: RouterStore, layout?: RouteNode, tabs = !!frame.items) {
   const top: (ToolbarItem & { items?: ToolbarItem[]; side: string })[] = [];
   const bottom: ToolbarItem[] = [];
   const actions = new Map<string, () => void>();
@@ -274,10 +275,10 @@ function layoutBars(frame: Frame, router: RouterStore) {
       if (props["data-phone"] === "content") return child;
       if (type === Fragment) return contents(props.children, items);
       if (type === "header" || type === "nav") return contents(props.children, top);
-      if (type === "footer" && !frame.items) return contents(props.children, bottom);
+      if (type === "footer" && !tabs) return contents(props.children, bottom);
       if (!items) return child;
       if (type === Link || type === "a" || type === "button") {
-        const id = "s" + (actions.size + 1);
+        const id = layout?.id + ":s" + (actions.size + 1);
         let icon: string | undefined;
         Children.forEach(props.children, (c) => {
           if (isValidElement<{ name: string }>(c) && c.type === Icon) icon = c.props.name;
@@ -308,10 +309,9 @@ function layoutBars(frame: Frame, router: RouterStore) {
       return props.children ? contents(props.children, items) : child;
     });
   }
+  if ((layout as { native?: boolean })?.native) return { ...frame, top, onChange };
   const before = contents(frame.before),
     after = contents(frame.after);
-  if (top.length > 3)
-    top.push({ id: "more", title: "More", side: "trailing", disabled: false, items: top.splice(3) });
   return {
     before,
     after: (
@@ -320,8 +320,36 @@ function layoutBars(frame: Frame, router: RouterStore) {
         {bottom.length > 0 && <Toolbar items={bottom} onAction={onChange} />}
       </>
     ),
-    buttons: top.length ? { barItems: JSON.stringify(top), onChange } : {},
+    top,
+    onChange,
   };
+}
+
+type Bars = ReturnType<typeof layoutBars>;
+function Nested({
+  bars,
+  children,
+  register,
+}: {
+  bars: Bars;
+  children: ReactNode;
+  register: (bars?: Bars) => void;
+}) {
+  const latest = useRef(bars);
+  useLayoutEffect(() => {
+    latest.current = bars;
+  });
+  useLayoutEffect(() => {
+    register({ ...bars, onChange: (e) => latest.current.onChange(e) });
+    return () => register();
+  }, [JSON.stringify(bars.top)]);
+  return (
+    <>
+      {bars.before}
+      {children}
+      {bars.after}
+    </>
+  );
 }
 
 function Navigation({
@@ -354,10 +382,24 @@ function Navigation({
     const tab = state.tabs[state.activeTab];
     if (tab && !visited.has(tab.id)) setVisited(new Set([...visited, tab.id]));
   }, [state, visited]);
-  const { before, after, buttons } = (app.tree.layouts._layout as { native?: boolean })?.native
-    ? { ...frame, buttons: {} }
-    : layoutBars(frame, router);
-  const named = (entry: RouteEntry) => ({ ...entry, ...buttons, title: titles[entry.key]?.title ?? entry.title });
+  const root = layoutBars(frame, router, app.tree.layouts._layout);
+  const [nestedBars, setBars] = useState<Record<string, Bars | undefined>>({});
+  function named(entry: RouteEntry) {
+    const groups = [root];
+    for (const node of matcher.match(entry.pathname)?.layouts ?? []) {
+      const bars = nestedBars[entry.key + node.id];
+      if (bars) groups.push(bars);
+    }
+    const top = groups.flatMap((g) => g.top);
+    if (top.length > 3)
+      top.push({ id: "more", title: "More", side: "trailing", disabled: false, items: top.splice(3) });
+    return {
+      ...entry,
+      title: titles[entry.key]?.title ?? entry.title,
+      barItems: top.length ? JSON.stringify(top) : undefined,
+      onChange: (event: { id: string }) => groups.forEach((g) => g.onChange(event)),
+    };
+  }
   function render(entry: RouteEntry) {
     const match = matcher.match(entry.pathname);
     const route = match?.route ?? app.tree.notFounds["+not-found"];
@@ -366,16 +408,25 @@ function Navigation({
       if (nested.id === layout) continue;
       const outlet = child;
       child = (
-        <OutletContext.Provider value={() => outlet}>
+        <OutletContext.Provider
+          value={(inner) => (
+            <Nested
+              bars={layoutBars(inner, router, nested, !!frame.items)}
+              register={(bars) => setBars((old) => ({ ...old, [entry.key + nested.id]: bars }))}
+            >
+              {outlet}
+            </Nested>
+          )}
+        >
           <RouteView app={app} route={nested} entry={entry} />
         </OutletContext.Provider>
       );
     }
     return (
       <>
-        {before}
+        {root.before}
         {child}
-        {after}
+        {root.after}
       </>
     );
   }

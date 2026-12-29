@@ -15,7 +15,10 @@ async function mount(t, template, loadData, address = "/", extra = {}) {
   if (typeof template === "string") scaffoldProject({ dir: root, template });
   else {
     mkdirSync(join(root, "app"));
-    for (const [name, code] of Object.entries(template)) writeFileSync(join(root, "app", name + ".tsx"), code);
+    for (const [name, code] of Object.entries(template)) {
+      mkdirSync(join(root, "app", name, ".."), { recursive: true });
+      writeFileSync(join(root, "app", name + ".tsx"), code);
+    }
   }
   const outFile = join(root, "node.mjs");
   await bundlePhone({ app: root, outFile, target: "node" });
@@ -151,3 +154,58 @@ for (const native of [true, false])
     assert.ok(labels().includes("Bottom") && labels().includes("Top"));
     assert.ok(!s.describe().elements.some((n) => n.kind === "Toolbar"));
   });
+import { ProtocolState } from "../../packages/protocol/dist/index.js";
+import { mountNativeApp } from "welt/native";
+test("nested bars combine once and disappear on back", async (t) => {
+  const { s, wait, labels, router } = await mount(t, {
+    _layout:
+      'import {Slot,Link} from "welt";export default ()=> <div><header><Link href="/items/3">Go</Link><Link href="/">Home</Link><Link href="/">Help</Link></header><Slot/></div>',
+    index: "export default ()=> <p>Start</p>",
+    "items/_layout":
+      'import {Slot} from "welt";import {useState} from "react";export default function Layout(){const [n,set]=useState(0);return <div><header><button onClick={()=>set(n+1)}>Nested</button></header><Slot/><p>Clicks {n}</p></div>}',
+    "items/[id]": "export default ()=> <p>Detail</p>",
+  });
+  await wait(() => labels().includes("Start"));
+  s.tap("Go");
+  await wait(() => labels().includes("Detail"));
+  assert.deepEqual(bars(s), ["Go", "Home", "Help", "More"]);
+  s.tap("More");
+  s.tap("Nested");
+  await wait(() => labels().includes("Clicks 1"));
+  router().back();
+  await wait(() => labels().includes("Start"));
+  assert.deepEqual(bars(s), ["Go", "Home", "Help"]);
+});
+test("nested bars wire and native folder exemption", async (t) => {
+  const { app, wait, labels } = await mount(
+    t,
+    {
+      _layout:
+        'import {Slot,Icon,Link} from "welt";export default ()=> <div><header><Link href="/settings" disabled><Icon name="gearshape"/>Settings</Link></header><Slot/></div>',
+      "items/_layout.native":
+        'import {Slot} from "welt";export default ()=> <div><header><button>Keep</button></header><Slot/></div>',
+      "items/[id]": "export default ()=> <p>Detail</p>",
+    },
+    undefined,
+    "/items/3",
+  );
+  await wait(() => labels().includes("Keep"));
+  const state = new ProtocolState();
+  const host = mountNativeApp(
+    h(app.PhoneApp, { ...app, address: "/items/3" }),
+    {
+      commit(bytes) {
+        const r = state.applyBuffer(bytes);
+        return r.ok ? null : r.error;
+      },
+    },
+    Reconciler,
+  );
+  t.after(() => host.unmount());
+  const items = () => [...state.nodes.values()].find((n) => n.props.barItems)?.props.barItems;
+  await wait(items);
+  assert.equal(
+    items(),
+    '[{"id":"_layout:s1","title":"Settings","icon":"gearshape","disabled":true,"side":"trailing"}]',
+  );
+});

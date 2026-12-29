@@ -1,3 +1,26 @@
+import { useSyncExternalStore } from "react";
+
+const online = /* @__PURE__ */ Object.freeze({ offline: false });
+const offline = /* @__PURE__ */ Object.freeze({ offline: true });
+
+function watchConnection(change: () => void) {
+  window.addEventListener("online", change);
+  window.addEventListener("offline", change);
+  return () => {
+    window.removeEventListener("online", change);
+    window.removeEventListener("offline", change);
+  };
+}
+
+/** Reports browser connectivity or the last failed phone refresh. */
+export function useOffline(): { offline: boolean; savedAt?: number } {
+  return useSyncExternalStore<{ offline: boolean }>(
+    watchConnection,
+    () => (navigator.onLine ? online : offline),
+    () => online,
+  );
+}
+
 export {
   Slot,
   Outlet,

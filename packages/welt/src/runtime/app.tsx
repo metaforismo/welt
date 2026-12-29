@@ -39,6 +39,10 @@ import {
 import { applyMetaToDocument, resolveMetaList, type MetaExport } from "./meta.js";
 
 export interface RouteModule {
+  /** Allow the phone to keep shareable answers for offline use. */
+  readonly phoneCache?: boolean;
+  /** Minimum phone data version for this page or layout. */
+  readonly phoneData?: number;
   readonly default?: ComponentType<Record<string, unknown>>;
   readonly meta?: MetaExport;
   readonly client?: boolean;

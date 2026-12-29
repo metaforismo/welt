@@ -39,7 +39,13 @@ export interface IosConfig {
 }
 
 export interface WeltConfig {
-  readonly phone?: { server?: string; scheme?: string; domains?: readonly string[] };
+  readonly phone?: {
+    server?: string;
+    scheme?: string;
+    domains?: readonly string[];
+    /** Numeric App Store ID for the update button. */
+    appStoreId?: string;
+  };
   /** Directory containing file routes. Defaults to "app". */
   readonly routesDir?: string;
   /** Output directory relative to root. Defaults to "dist". */

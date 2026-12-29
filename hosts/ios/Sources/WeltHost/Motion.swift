@@ -550,7 +550,7 @@ public final class WeltNativeMotionController: NSObject {
         for item in exiting { item.view.removeFromSuperview() }
         exiting.removeAll()
         for (_, f) in activeFlights {
-            f.destView?.isHidden = false
+            f.destView?.weltSetHidden(.flight, false)
             f.overlay.removeFromSuperview()
         }
         activeFlights.removeAll()
@@ -736,7 +736,13 @@ public final class WeltNativeMotionController: NSObject {
                 overlay.clipsToBounds = true
                 overlay.isUserInteractionEnabled = false
                 window.addSubview(overlay)
-                view.isHidden = true
+                view.weltSetHidden(.flight, true)
+                view.weltOnFlightCancellation { [weak self, weak overlay] in
+                    overlay?.removeFromSuperview()
+                    if self?.activeFlights[sharedId]?.overlay === overlay {
+                        self?.activeFlights.removeValue(forKey: sharedId)
+                    }
+                }
 
                 let flight = WeltSharedFlight(
                     overlay: overlay,
@@ -1006,7 +1012,7 @@ public final class WeltNativeMotionController: NSObject {
                 && flight.w.isSettled(at: now)
                 && flight.h.isSettled(at: now)
             if settled {
-                flight.destView?.isHidden = false
+                flight.destView?.weltSetHidden(.flight, false)
                 flight.overlay.removeFromSuperview()
                 finishedFlights.append(id)
             }

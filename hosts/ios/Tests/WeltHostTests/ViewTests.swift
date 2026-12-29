@@ -18,6 +18,69 @@ private final class Probe: WeltJSEngineDelegate {
     func jsEngine(_ engine: WeltJSEngine, didReceiveCommit data: Data) -> (code: String, rowIndex: Int, reason: String)? { nil }
 }
 
+private extension Data {
+    mutating func put<T: FixedWidthInteger>(_ value: T) {
+        var le = value.littleEndian
+        Swift.withUnsafeBytes(of: &le) { append(contentsOf: $0) }
+    }
+}
+
+struct Row {
+    var words: [UInt32]
+    var payload: Data
+    init(_ op: UInt32, _ slot: UInt32, _ a: UInt32 = 0, _ b: UInt32 = 0, _ c: UInt32 = 0, data: Data = Data()) {
+        words = [op, slot, 1, a, b, c]
+        payload = data
+    }
+    static func insert(_ slot: UInt32, _ parent: UInt32 = 0) -> Row {
+        Row(3, slot, parent, parent == 0 ? 0 : 1, .max)
+    }
+    static func props(_ slot: UInt32, _ props: [String: WeltPropValue], create: WeltElementKind? = nil) -> Row {
+        var data = Data()
+        data.put(UInt32(props.count))
+        for (key, value) in props {
+            data.put(UInt16(key.utf8.count))
+            var bytes = Data()
+            switch value {
+            case .null: data.put(UInt16(0))
+            case .bool(let v): data.put(UInt16(1)); bytes.append(v ? 1 : 0)
+            case .int32(let v): data.put(UInt16(2)); bytes.put(v)
+            case .string(let v): data.put(UInt16(4)); bytes.put(UInt32(v.utf8.count)); bytes.append(contentsOf: v.utf8)
+            default: preconditionFailure("Unsupported test value")
+            }
+            data.append(contentsOf: key.utf8)
+            data.append(bytes)
+        }
+        return Row(create == nil ? 2 : 1, slot, create?.rawValue ?? 0, data: data)
+    }
+    static func hide(_ hidden: Bool) -> Row {
+        Row(7, 1, data: Data([1,0,3,0,hidden ? 2 : 0,0,0,0]))
+    }
+}
+
+@MainActor final class Screen {
+    let tree = WeltViewTree()
+    let root = UIView(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    var seq: UInt32 = 0
+    init() { tree.rootContainerView = root }
+    func view(_ slot: UInt32 = 1) throws -> UIView { try XCTUnwrap(tree.view(forSlot: slot)) }
+    func send(_ rows: Row...) {
+        seq += 1
+        var data = Data(), payload = Data()
+        let header: [UInt32] = [WeltProtocolConstants.magic, WeltProtocolConstants.version, seq, 0,
+            UInt32(rows.count), 32, UInt32(32 + rows.count * 32), UInt32(rows.reduce(0) { $0 + $1.payload.count })]
+        for word in header { data.put(word) }
+        for row in rows {
+            for word in row.words { data.put(word) }
+            data.put(row.payload.isEmpty ? UInt32(0) : UInt32(payload.count))
+            data.put(UInt32(row.payload.count))
+            payload.append(row.payload)
+        }
+        data.append(payload)
+        XCTAssertNil(tree.applyCommit(data))
+    }
+}
+
 final class ViewTests: XCTestCase {
     private func probeHTTP(headers: String, script: String) throws -> (URL, String) {
         let options = NWParameters.tcp
@@ -112,6 +175,73 @@ final class ViewTests: XCTestCase {
             XCTAssertEqual(cached == nil, app)
             URLCache.shared.removeCachedResponse(for: request)
         }
+    }
+    @MainActor func testHidden() throws {
+        let s = Screen()
+        s.send(Row(1,1,1), .insert(1), Row(1,2,11), .insert(2,1))
+        let parent = try s.view()
+        final class Field: UITextField {
+            var resigns = 0
+            override var isFirstResponder: Bool { resigns == 0 }
+            override func resignFirstResponder() -> Bool { resigns += 1; return true }
+        }
+        let field = Field()
+        parent.addSubview(field)
+        s.send(.hide(true))
+        XCTAssertTrue(parent.isHidden)
+        XCTAssertEqual(field.resigns, 1)
+        XCTAssertFalse((s.root.accessibilityElements as? [UIView] ?? []).contains(parent))
+        s.send(.hide(false))
+        XCTAssertFalse(parent.isHidden)
+    }
+
+    @MainActor func testWidthClass() throws {
+        let s = Screen()
+        var bundle = Data()
+        let words: [UInt32] = [0x54485743,1,0,2,1,76, 0,0x10001, 0x10007,0,0,0, 0,500,65535,1,1, 0x30001,2]
+        for word in words { bundle.put(word) }
+        XCTAssertNil(s.tree.loadCwhtBundle(bundle))
+        s.send(.props(1, ["cwhtTableId":.int32(7)], create:.view), .insert(1), Row(1,2,11), .insert(2,1))
+        let parent = try s.view()
+        XCTAssertFalse(parent.isHidden)
+        s.tree.layoutNow(bounds: CGSize(width: 600, height: 852))
+        XCTAssertTrue(parent.isHidden)
+        s.tree.layoutNow(bounds: CGSize(width: 393, height: 852))
+        XCTAssertFalse(parent.isHidden)
+    }
+
+    @MainActor func testFlightEnds() {
+        let v = UIView()
+        v.weltSetHidden(.flight, true)
+        v.weltSetHidden(.style, false)
+        XCTAssertTrue(v.isHidden)
+        v.weltSetHidden(.flight, false)
+        XCTAssertFalse(v.isHidden)
+    }
+
+    @MainActor func testFlightCancellation() throws {
+        let s = Screen()
+        s.send(Row(1,1,1), .insert(1))
+        let dest = try s.view()
+        let overlay = UIView()
+        s.root.addSubview(overlay)
+        dest.weltSetHidden(.flight, true)
+        dest.weltOnFlightCancellation { overlay.removeFromSuperview() }
+        s.send(.hide(true))
+        XCTAssertNil(overlay.superview)
+        XCTAssertTrue(dest.isHidden)
+        s.send(.hide(false))
+        XCTAssertFalse(dest.isHidden)
+    }
+
+    @MainActor func testFlightReset() {
+        let v = UIView()
+        v.weltSetHidden(.style, true)
+        v.weltSetHidden(.flight, true)
+        v.weltSetHidden(.flight, false)
+        XCTAssertTrue(v.isHidden)
+        v.weltSetHidden(.style, false)
+        XCTAssertFalse(v.isHidden)
     }
 }
 #endif

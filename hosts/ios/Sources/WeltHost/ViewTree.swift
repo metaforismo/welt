@@ -1650,6 +1650,7 @@ public final class WeltViewTree {
 
             let layoutId = layoutEngine.addNode(tag: tag, style: style, hasMeasure: hasMeasure)
             if let v = views[slot] {
+                v.weltSetHidden(.style, style.display == 2)
                 layoutEntries.append(LayoutEntry(
                     slot: slot,
                     gen: node.gen,

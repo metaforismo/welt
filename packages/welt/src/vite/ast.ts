@@ -382,6 +382,18 @@ export interface StaticAnalysisResult {
   readonly diagnostics: readonly StaticDiagnostic[];
 }
 
+function findCapabilityModule(
+  specifier: string,
+  capabilityModules: ReadonlyMap<string, (typeof CAPABILITY_TABLE)[number]>,
+): (typeof CAPABILITY_TABLE)[number] | undefined {
+  const exact = capabilityModules.get(specifier);
+  if (exact) return exact;
+  for (const [symbol, cap] of capabilityModules) {
+    if (specifier.startsWith(`${symbol}/`)) return cap;
+  }
+  return undefined;
+}
+
 export function analyzeModuleStatic(
   code: string,
   filename: string,
@@ -433,7 +445,7 @@ export function analyzeModuleStatic(
             fix: "Move this import into a loader, action, +api route, or *.server.ts file.",
           });
         } else {
-          const cap = capabilityModules.get(spec);
+          const cap = findCapabilityModule(spec, capabilityModules);
           if (cap && cap.support[options.target] === "unsupported") {
             diagnostics.push({
               code: "WELT_ERR_TARGET_API",
@@ -656,6 +668,53 @@ export function analyzeModuleStatic(
   });
 
   return { hasClientFalse, imports, linkHrefs, diagnostics };
+}
+
+/**
+ * Checks imports referenced by server-only exports (loader, action, middleware, etc.)
+ * inside mixed route files against target="server" capability rules.
+ */
+export function analyzeServerExportsStatic(
+  code: string,
+  filename: string,
+): readonly StaticDiagnostic[] {
+  const parsed = parseSync(filename, code);
+  const body = (parsed.program as unknown as { body: AstNode[] }).body;
+  const serverRefs = new Set<string>();
+  const capabilityModules = new Map(
+    CAPABILITY_TABLE.filter((c) => c.kind === "module").map((c) => [c.symbol, c]),
+  );
+
+  for (const stmt of body) {
+    const { allServer } = getExportedServerNames(stmt);
+    if (!allServer) continue;
+    for (const ref of collectReferencedIdentifiers(stmt)) {
+      serverRefs.add(ref);
+    }
+  }
+  if (serverRefs.size === 0) return [];
+
+  const diagnostics: StaticDiagnostic[] = [];
+  for (const stmt of body) {
+    if (stmt.type !== "ImportDeclaration" || stmt.importKind === "type") continue;
+    const spec = (stmt.source as AstNode | undefined)?.value;
+    if (typeof spec !== "string") continue;
+    const cap = findCapabilityModule(spec, capabilityModules);
+    if (!cap || cap.support.server !== "unsupported") continue;
+    const names = collectRuntimeImportNames(stmt);
+    if (names.some((n) => serverRefs.has(n))) {
+      const loc = offsetToLocation(code, stmt.start ?? 0);
+      diagnostics.push({
+        code: "WELT_ERR_TARGET_API",
+        severity: "error",
+        line: loc.line,
+        column: loc.column,
+        message: `Module "${spec}" is not available on target "server".`,
+        fix: cap.suggestion,
+      });
+    }
+  }
+  return diagnostics;
 }
 
 function parseHexRgb(raw: string): readonly [number, number, number] | null {

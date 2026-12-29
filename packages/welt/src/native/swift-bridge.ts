@@ -586,7 +586,8 @@ export function createSwiftEsbuildPlugin(nativeImportPath = "welt/native") {
       ): void;
     }) {
       build.onLoad({ filter: /\.swift$/ }, async (args) => {
-        const fs = await import("node:fs");
+        const fsSpec = ["node", "fs"].join(":");
+        const fs = (await import(/* @vite-ignore */ fsSpec)) as typeof import("node:fs");
         const src = fs.readFileSync(args.path, "utf8");
         const analysis = parseSwiftFile(src, args.path);
         return { contents: generateSwiftJsStub(analysis, src, nativeImportPath), loader: "js" };

@@ -127,6 +127,26 @@ export const DEVICE_PERMISSION_RULES: readonly DevicePermissionRule[] = [
   },
 ];
 
+export const KNOWN_IOS_PERMISSION_KEYS: Readonly<Record<string, string>> = Object.fromEntries(
+  DEVICE_PERMISSION_RULES.flatMap((rule) => [
+    [rule.configKey, rule.plistKey],
+    [rule.plistKey, rule.plistKey],
+  ]),
+);
+
+export function resolveIosPlistEntries(iosConfig: IosPermissionsConfig = {}): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, rawVal] of Object.entries(iosConfig.permissions ?? {})) {
+    const plistKey = KNOWN_IOS_PERMISSION_KEYS[key];
+    if (!plistKey || typeof rawVal !== "string") continue;
+    const trimmed = rawVal.trim();
+    if (trimmed.length > 0) {
+      out[plistKey] = trimmed;
+    }
+  }
+  return out;
+}
+
 export interface SourceFileInput {
   readonly file: string;
   readonly content: string;

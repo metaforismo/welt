@@ -80,3 +80,4 @@ Every Welt CLI, build, static check, and runtime security error has a stable cod
 | [`WELT_ERR_CREATE`](./WELT_ERR_CREATE.md) | error | cli | Project scaffolding failed |
 | [`WELT_ERR_DEV`](./WELT_ERR_DEV.md) | error | cli | Development server failed to start |
 | [`WELT_ERR_UNKNOWN`](./WELT_ERR_UNKNOWN.md) | error | cli | Unexpected CLI error |
+| [`WELT_ERR_MISSING_PERMISSION`](./WELT_ERR_MISSING_PERMISSION.md) | error | build/ios | Missing iOS permission usage description or background task identifier |

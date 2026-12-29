@@ -1,8 +1,63 @@
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { validateDevicePermissions, type IosPermissionsConfig, type SourceFileInput } from "../device/permissions.js";
+import {
+  resolveIosPlistEntries,
+  validateDevicePermissions,
+  type IosPermissionsConfig,
+  type SourceFileInput,
+} from "../device/permissions.js";
 import { createDevServer, type DevServerHandle } from "./dev-server.js";
+
+function escapePlistXml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+/**
+ * Merges validated permission usage descriptions and background task identifiers into an XML Info.plist.
+ * Replaces existing values for the same key instead of duplicating them.
+ */
+export function mergeInfoPlistEntries(
+  plistXml: string,
+  entries: Readonly<Record<string, string>>,
+  backgroundTaskIdentifiers: readonly string[] = [],
+): string {
+  let out = plistXml;
+
+  const upsertBlock = (key: string, valueXml: string): void => {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const existingRe = new RegExp(
+      `\\s*<key>${escapedKey}</key>\\s*(?:<string>[\\s\\S]*?</string>|<array>[\\s\\S]*?</array>)`,
+      "g",
+    );
+    out = out.replace(existingRe, "");
+    const block = `\t<key>${escapePlistXml(key)}</key>\n${valueXml}\n`;
+    const closeIdx = out.lastIndexOf("</dict>");
+    if (closeIdx < 0) {
+      throw new Error("Invalid Info.plist: missing closing </dict> tag.");
+    }
+    out = out.slice(0, closeIdx) + block + out.slice(closeIdx);
+  };
+
+  for (const [key, value] of Object.entries(entries)) {
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    upsertBlock(key, `\t<string>${escapePlistXml(trimmed)}</string>`);
+  }
+
+  const cleanIds = backgroundTaskIdentifiers.map((id) => id.trim()).filter(Boolean);
+  if (cleanIds.length > 0) {
+    const items = cleanIds.map((id) => `\t\t<string>${escapePlistXml(id)}</string>`).join("\n");
+    upsertBlock("BGTaskSchedulerPermittedIdentifiers", `\t<array>\n${items}\n\t</array>`);
+  }
+
+  return out;
+}
 
 export interface RunIosOptions {
   readonly entry?: string;
@@ -152,6 +207,8 @@ export async function runIosCommand(argvOrOptions: readonly string[] | RunIosOpt
 
   // Validate required iOS Info.plist permission strings and compute selective Swift service flags
   let swiftDeviceFlags: string[] = [];
+  const plistEntries: Record<string, string> = resolveIosPlistEntries(opts.iosConfig ?? {});
+  const bgIds = opts.iosConfig?.backgroundTaskIdentifiers ?? [];
   if (opts.entry) {
     const entryDir = dirname(resolve(opts.entry));
     const sourceFiles: SourceFileInput[] = [];
@@ -173,6 +230,7 @@ export async function runIosCommand(argvOrOptions: readonly string[] | RunIosOpt
       throw new Error(msg);
     }
     swiftDeviceFlags = [...permRes.swiftFlags];
+    Object.assign(plistEntries, permRes.plistEntries);
   }
 
   if (opts.dryRun) {
@@ -204,6 +262,12 @@ export async function runIosCommand(argvOrOptions: readonly string[] | RunIosOpt
 
   if (!existsSync(appPath)) {
     throw new Error(`Expected built app at ${appPath}, but it was not found.`);
+  }
+
+  const builtPlistPath = join(appPath, "Info.plist");
+  if ((Object.keys(plistEntries).length > 0 || bgIds.length > 0) && existsSync(builtPlistPath)) {
+    const mergedPlist = mergeInfoPlistEntries(readFileSync(builtPlistPath, "utf8"), plistEntries, bgIds);
+    writeFileSync(builtPlistPath, mergedPlist, "utf8");
   }
 
   let devServer: DevServerHandle | undefined;

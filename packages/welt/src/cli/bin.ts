@@ -664,14 +664,24 @@ async function main(): Promise<void> {
         if (parsed.positionals[0] === "ios") {
           const nativeCliPath = "../native/cli-ios.js";
           try {
+            const config = await loadWeltConfig(root);
             const mod = (await import(nativeCliPath)) as {
-              runIosCommand?: (args: readonly string[]) => Promise<void>;
+              parseRunIosArgs?: (argv: readonly string[]) => Record<string, unknown>;
+              runIosCommand?: (
+                argsOrOpts: readonly string[] | Record<string, unknown>,
+              ) => Promise<void>;
             };
             if (typeof mod.runIosCommand === "function") {
-              await mod.runIosCommand(process.argv.slice(4));
+              const iosArgs = process.argv.slice(4);
+              const parsedIos =
+                typeof mod.parseRunIosArgs === "function" ? mod.parseRunIosArgs(iosArgs) : {};
+              await mod.runIosCommand({ ...parsedIos, iosConfig: config.ios });
               process.exit(EXIT_OK);
             }
-          } catch {
+          } catch (err) {
+            if (err instanceof Error && !/Cannot find module|ERR_MODULE_NOT_FOUND/.test(err.message)) {
+              throw err;
+            }
             emit(
               asJson,
               {

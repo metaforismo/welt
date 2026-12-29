@@ -120,6 +120,13 @@ export const CAPABILITY_TABLE: readonly CapabilityEntry[] = [
     support: { client: "supported", server: "supported", shared: "supported", ios: "supported", android: "supported" },
     suggestion: "welt/router/core is pure JavaScript and works on every target.",
   },
+  {
+    id: "welt/device",
+    symbol: "welt/device",
+    kind: "module",
+    support: { client: "supported", server: "unsupported", shared: "unsupported", ios: "supported", android: "supported" },
+    suggestion: "Move welt/device imports into client components, useEffect(), or *.client.ts modules.",
+  },
 ] as const;
 
 export function getCapability(idOrSymbol: string): CapabilityEntry | undefined {

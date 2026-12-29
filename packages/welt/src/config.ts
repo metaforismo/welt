@@ -1,5 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import { KNOWN_IOS_PERMISSION_KEYS } from "./device/permissions.js";
 import type { RenderMode } from "./router/core/types.js";
 
 export type AdapterName = "static" | "node" | "bun" | "deno" | "vercel" | "cloudflare" | "docker";
@@ -30,6 +31,13 @@ export interface WebConfig {
   readonly skewProtection?: boolean;
 }
 
+export interface IosConfig {
+  /** Permission usage descriptions mapped by short key (camera, location, ...) or Info.plist key. */
+  readonly permissions?: Readonly<Record<string, string>>;
+  /** Permitted background task identifiers written to BGTaskSchedulerPermittedIdentifiers. */
+  readonly backgroundTaskIdentifiers?: readonly string[];
+}
+
 export interface WeltConfig {
   /** Directory containing file routes. Defaults to "app". */
   readonly routesDir?: string;
@@ -39,6 +47,7 @@ export interface WeltConfig {
   readonly publicDir?: string;
   readonly web?: WebConfig;
   readonly security?: SecurityConfig;
+  readonly ios?: IosConfig;
 }
 
 export interface ResolvedWeltConfig {
@@ -48,6 +57,44 @@ export interface ResolvedWeltConfig {
   readonly publicDir: string;
   readonly web: Required<WebConfig>;
   readonly security: Required<SecurityConfig>;
+  readonly ios: {
+    readonly permissions: Readonly<Record<string, string>>;
+    readonly backgroundTaskIdentifiers: readonly string[];
+  };
+}
+
+function validateIosConfig(raw?: IosConfig): ResolvedWeltConfig["ios"] {
+  const permissions: Record<string, string> = {};
+  if (raw?.permissions) {
+    const validKeys = Object.keys(KNOWN_IOS_PERMISSION_KEYS).sort().join(", ");
+    for (const [key, value] of Object.entries(raw.permissions)) {
+      if (!(key in KNOWN_IOS_PERMISSION_KEYS)) {
+        throw new Error(
+          `[WELT_ERR_CONFIG] Unknown iOS permission key "${key}". Expected one of: ${validKeys}.`,
+        );
+      }
+      if (typeof value !== "string" || value.trim().length === 0) {
+        throw new Error(
+          `[WELT_ERR_CONFIG] iOS permission text for "${key}" must be a non-empty string.`,
+        );
+      }
+      permissions[key] = value.trim();
+    }
+  }
+
+  const backgroundTaskIdentifiers: string[] = [];
+  if (raw?.backgroundTaskIdentifiers) {
+    for (const id of raw.backgroundTaskIdentifiers) {
+      if (typeof id !== "string" || id.trim().length === 0) {
+        throw new Error(
+          "[WELT_ERR_CONFIG] ios.backgroundTaskIdentifiers entries must be non-empty strings.",
+        );
+      }
+      backgroundTaskIdentifiers.push(id.trim());
+    }
+  }
+
+  return { permissions, backgroundTaskIdentifiers };
 }
 
 export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
@@ -83,6 +130,7 @@ export function resolveWeltConfig(root: string, user: WeltConfig = {}): Resolved
       csrfProtection: user.security?.csrfProtection ?? true,
       cspDirectives: user.security?.cspDirectives ?? {},
     },
+    ios: validateIosConfig(user.ios),
   };
 }
 

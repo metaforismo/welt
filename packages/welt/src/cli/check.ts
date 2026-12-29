@@ -7,7 +7,7 @@ import { splitUrl } from "../router/core/safety.js";
 import { RouteTreeError, type RouteTree } from "../router/core/types.js";
 import { discoverRouteTree } from "../router/scan.js";
 import { generateRouteTypes } from "../router/typegen.js";
-import { analyzeModuleStatic } from "../vite/ast.js";
+import { analyzeModuleStatic, analyzeServerExportsStatic } from "../vite/ast.js";
 
 export interface CheckDiagnostic {
   readonly code: string;
@@ -158,6 +158,20 @@ export async function runCheck(
         message: d.message,
         ...(d.fix ? { fix: d.fix } : {}),
       });
+    }
+
+    if (!isServerFile && routeFileSet.has(absFile)) {
+      for (const d of analyzeServerExportsStatic(src, absFile)) {
+        diagnostics.push({
+          code: d.code,
+          severity: d.severity,
+          file: relFile,
+          line: d.line,
+          column: d.column,
+          message: d.message,
+          ...(d.fix ? { fix: d.fix } : {}),
+        });
+      }
     }
 
     // Check internal <Link href="..."> targets against compiled route tree and public/ files.

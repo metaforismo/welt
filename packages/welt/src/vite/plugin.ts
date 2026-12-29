@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { transformWithOxc, type Plugin, type UserConfig } from "vite";
 import type { ResolvedWeltConfig } from "../config.js";
+import { createSwiftVitePlugin } from "../native/swift-bridge.js";
 import type { RouteTree } from "../router/core/types.js";
 import {
   analyzeModuleStatic,
@@ -145,7 +146,7 @@ export function createHandler(options = {}) {
 export function createWeltPlugins(
   config: ResolvedWeltConfig,
   state: WeltPluginState,
-  options: { readonly command: "serve" | "build" },
+  options: { readonly command: "serve" | "build"; readonly target?: "web" | "phone" | "simulator" },
 ): Plugin[] {
   const isDev = options.command === "serve";
   const absRoot = existsSync(config.root) ? realpathSync(config.root) : resolve(config.root);
@@ -337,5 +338,10 @@ if (import.meta.hot) {
     },
   };
 
-  return [prePlugin];
+  const plugins: Plugin[] = [];
+  if (options.target === "phone" || options.target === "simulator") {
+    plugins.push(createSwiftVitePlugin() as Plugin);
+  }
+  plugins.push(prePlugin);
+  return plugins;
 }

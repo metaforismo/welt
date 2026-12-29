@@ -33,6 +33,7 @@ import {
   type RouterStore,
 } from "./navigation.js";
 
+import { encodeFields, type Fields } from "./html.js";
 import { Toolbar, type ToolbarItem } from "./elements.js";
 export { useRouter };
 
@@ -70,7 +71,7 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
     records.get(key)?.controller?.abort();
     records.delete(key);
   }
-  function load(route: RouteNode, entry: RouteEntry) {
+  function load(route: RouteNode, entry: RouteEntry, background = false) {
     const id = (entry as RouteEntry & { routeId?: string }).routeId;
     const page = id && app.tree.byId[id];
     if (!page || !app.loaderIds?.some((k) => k === page.id || page.layouts.includes(k))) return;
@@ -86,7 +87,7 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
         (values) => {
           if (records.get(key) === record) {
             saved.set(key, values);
-            publish(values);
+            if (!background) publish(values);
           }
         },
         () => {
@@ -101,7 +102,18 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
     const previous = saved.get(key);
     if (previous) publish(previous);
   }
-  return { load, drop, client, activate };
+  async function refresh(entries: readonly RouteEntry[], key: string) {
+    await Promise.all(
+      entries.map(async (e) => {
+        if (!saved.has(e.key)) return;
+        const id = (e as RouteEntry & { routeId?: string }).routeId;
+        if (!id) return;
+        drop(e.key);
+        await load(app.tree.byId[id]!, e, e.key !== key);
+      }),
+    );
+  }
+  return { load, drop, client, activate, refresh, saved };
 }
 function request(app: AppProps, route: RouteNode, entry: RouteEntry) {
   return Promise.all([
@@ -136,15 +148,44 @@ export function usePathname() {
 export function useLoaderData<T>() {
   return useContext(Data) as T;
 }
-export function useActionData() {
-  return undefined;
+type Submit = (
+  action: string,
+  data: Fields | Record<string, string>,
+  options?: { method?: string },
+) => Promise<void>;
+const Actions = createContext<{
+  submit: Submit;
+  data?: unknown;
+  submission?: { location: { pathname: string }; formData: Fields };
+}>(null!);
+export function useSubmit() {
+  return useContext(Actions).submit;
+}
+export function useActionData<T>() {
+  return useContext(Actions)?.data as T;
 }
 export function useNavigation() {
   const location = useContext(Busy);
-  return { state: location ? "loading" : "idle", location };
+  const submission = useContext(Actions)?.submission;
+  return submission ? { state: "submitting", ...submission } : { state: location ? "loading" : "idle", location };
 }
 export function Form(props: React.ComponentProps<"form">) {
-  return <form {...props} />;
+  const submit = useSubmit();
+  return (
+    <form
+      {...props}
+      onSubmit={(event) => {
+        props.onSubmit?.(event);
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        void submit(
+          typeof props.action === "string" ? props.action : "",
+          (event as unknown as { formData(): Fields }).formData(),
+          { method: props.method ?? "get" },
+        );
+      }}
+    />
+  );
 }
 export function Link({
   href,
@@ -352,7 +393,47 @@ function RouteView({
     },
     [key, report],
   );
-  function fail(error: Error) {
+  const sending = useRef(false);
+  const [action, setAction] = useState<unknown>();
+  const [submission, setSubmission] = useState<{ location: { pathname: string }; formData: Fields }>();
+  const [failure, setFailure] = useState<{ error: Error; retry: () => void }>();
+  const submit: Submit = async (action, data, options) => {
+    if (sending.current) return;
+    const url = action || addressOf(entry);
+    const formData =
+      typeof data.entries === "function"
+        ? (data as Fields)
+        : {
+            entries: () => Object.entries(data).values(),
+            get: (key: string) => (data as Record<string, string>)[key] ?? null,
+          };
+    sending.current = true;
+    setFailure(undefined);
+    try {
+      if (options?.method?.toLowerCase() === "get") {
+        const search = encodeFields(formData);
+        router.navigate(url.split("?")[0] + (search ? "?" + search : ""));
+        return;
+      }
+      setSubmission({ location: { pathname: url.split("?")[0]! }, formData });
+      if (!app.remote) throw Error("The server could not be reached.");
+      const result = await (await app.remote.client()).submit(url, formData);
+      if (result.external) return;
+      if (result.__weltRedirect) {
+        router.navigate(result.__weltRedirect);
+        return;
+      }
+      const state = router.getState();
+      await app.remote.refresh([...state.stack, ...state.tabs.flatMap((tab) => tab.stack), ...state.sheets], key);
+      setAction(result.actionData);
+    } catch (error) {
+      setFailure({ error: error as Error, retry: () => void submit(action, data, options) });
+    } finally {
+      sending.current = false;
+      setSubmission(undefined);
+    }
+  };
+  function fail(error: Error, resend?: () => void) {
     const retry = () => {
       app.remote?.drop(key);
       setLoading(undefined);
@@ -360,15 +441,17 @@ function RouteView({
       setAttempt(attempt + 1);
     };
     const ErrorPage = fallback?.default;
-    if (ErrorPage) return <ErrorPage error={error} retry={retry} />;
+    if (ErrorPage) return <ErrorPage error={error} retry={resend ?? retry} />;
     return (
       <>
         <p>
-          {process.env.NODE_ENV === "production"
-            ? "This screen could not be opened."
-            : error.message + " " + route.file}
+          {resend
+            ? error.message
+            : process.env.NODE_ENV === "production"
+              ? "This screen could not be opened."
+              : error.message + " " + route.file}
         </p>
-        <button onClick={retry}>Try again</button>
+        <button onClick={resend ?? retry}>Try again</button>
       </>
     );
   }
@@ -376,8 +459,17 @@ function RouteView({
   if (result.error) return fail(result.error);
   return (
     <Boundary key={attempt} fail={fail}>
-      <Data.Provider value={route.kind === "layout" ? (values[route.id] ?? result.data) : result.data}>
-        {Page ? <Page address={addressOf(entry)} /> : null}
+      <Data.Provider
+        value={
+          route.kind === "layout"
+            ? (values[route.id] ?? result.data)
+            : (app.remote?.saved.get(key)?.[route.id] ?? result.data)
+        }
+      >
+        <Actions.Provider value={{ submit, data: action, submission }}>
+          {Page ? <Page address={addressOf(entry)} /> : null}
+          {failure && fail(failure.error, failure.retry)}
+        </Actions.Provider>
       </Data.Provider>
     </Boundary>
   );

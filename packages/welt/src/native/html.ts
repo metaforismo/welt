@@ -682,7 +682,20 @@ function validation(n: Node, roots: Node[]) {
     }
   }
 }
+export type Fields = { entries(): IterableIterator<[string, unknown]>; hasFile?: boolean };
+
+export function encodeFields(fields: Fields) {
+  const pairs: string[] = [];
+  for (const [name, value] of fields.entries()) {
+    if (typeof value !== "string") throw Error("Files cannot be sent from the phone yet.");
+    pairs.push(encodeURIComponent(name) + "=" + encodeURIComponent(value));
+  }
+  if (fields.hasFile) throw Error("Files cannot be sent from the phone yet.");
+  return pairs.join("&").replace(/%20/g, "+");
+}
+
 function submit(form: Node, submitter: Node | undefined, roots: Node[], send: Send) {
+  let hasFile = false;
   const pairs: [string, string][] = [];
   for (const n of walk(form.children)) {
     if (!controls.has(n.tag) || disabled(n)) continue;
@@ -695,11 +708,13 @@ function submit(form: Node, submitter: Node | undefined, roots: Node[], send: Se
       return;
     }
     const { name, type, value, checked } = target(n);
+    if (type === "file") hasFile = true;
     if (!name || (checkable(n) && !checked) || type === "file") continue;
     if ((n.tag === "button" || n.kind === K.Button) && n !== submitter) continue;
     pairs.push([name, value]);
   }
   const formData = () => ({
+    hasFile,
     get: (key: string) => pairs.find(([name]) => name === key)?.[1] ?? null,
     getAll: (key: string) => pairs.filter(([name]) => name === key).map(([, value]) => value),
     has: (key: string) => pairs.some(([name]) => name === key),

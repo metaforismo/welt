@@ -74,3 +74,18 @@ These rules apply to siblings of Tabs, Slot, Outlet and Stack in a shared layout
 Each screen mounts its own copy of a nested layout.
 Put state shared by several screens in the root layout or above it.
 Returning to a screen restores its own layout state.
+
+## Data and forms on the phone
+
+Set `phone.server` in the Welt config to your server's HTTPS address.
+Development builds also accept HTTP on loopback, private IPv4 addresses and local names ending in `.local`.
+Use `phone.scheme` and `phone.domains` to configure incoming links.
+
+When a page or one of its layouts exports a server loader, the phone requests their data together.
+Each component reads its own value with `useLoaderData()`. A shared layout keeps its last value while the next page loads.
+A streaming response can show the page before deferred values arrive. A text-only host waits for the full response.
+
+Use `<Form method="post">` for an action or call `useSubmit()` with the action path and fields.
+The phone sends text fields only. GET forms navigate with the fields in the search string.
+Read `useNavigation().state` for submission progress and `useActionData()` for the result.
+A failed submission keeps the fields in place. The error page's retry callback sends the form again.

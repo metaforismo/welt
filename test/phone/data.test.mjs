@@ -262,3 +262,105 @@ test("no data import on a loader-free screen or with injected data", async (t) =
     assert.equal(calls, 0);
   }
 });
+const edit =
+  'import {Form,useActionData,useNavigation} from "welt";export default function Edit(){const a=useActionData(),n=useNavigation();return <div><Form method="post"><input id="name" name="name"/><button type="submit">Save</button></Form><p>{a?.message}</p><p>{n.state==="submitting"?n.location.pathname+" "+n.formData.get("name"):n.state}</p></div>}';
+test("forms validation, duplicate press, refresh list and preserve fields", async (t) => {
+  let saved = "Before",
+    count = 0;
+  const gate = Promise.withResolvers();
+  const { s, wait, router, labels } = await start(
+    t,
+    {
+      "plain+server":
+        'import {useLoaderData} from "welt";export function loader(){};export default function Page(){return <p>{useLoaderData()}</p>}',
+      edit,
+    },
+    {
+      "plain+server": { loader: () => saved },
+      edit: {
+        action: async ({ fields }) => {
+          count++;
+          if (!fields.name) return { message: "Required" };
+          await gate.promise;
+          saved = fields.name;
+          return { message: "Saved" };
+        },
+      },
+    },
+  );
+  await wait("Before");
+  router().navigate("/edit");
+  await wait("Save");
+  s.tap("Save");
+  await wait("Required");
+  s.type("After", "name");
+  s.tap("Save");
+  s.tap("Save");
+  await wait("/edit After");
+  gate.resolve();
+  await wait("Saved");
+  assert.equal(count, 2);
+  assert.ok(s.describe().elements.some((n) => n.value === "After"));
+  router().back();
+  await wait("After");
+});
+test("forms GET and useSubmit redirect keep the list under the item", async (t) => {
+  const { s, wait, seen, router } = await start(
+    t,
+    {
+      plain:
+        'import {Form,useSubmit} from "welt";export default function Page(){const submit=useSubmit();return <div><Form method="get" action="/find"><input name="q" defaultValue="Hi"/><button type="submit">Find</button></Form><button onClick={()=>submit("/make",{name:"Item"})}>Make</button></div>}',
+      find: 'import {useSearch} from "welt";export default function Page(){return <p>Query {useSearch().q}</p>}',
+      make: "export default ()=>null",
+      item: "export default ()=> <p>Created</p>",
+    },
+    { make: { action: ({ fields }) => (fields.name === "Item" ? redirect("/item") : null) } },
+  );
+  await wait("Find");
+  s.tap("Find");
+  await wait("Query Hi");
+  assert.equal(seen.length, 0);
+  router().back();
+  await wait("Make");
+  s.tap("Make");
+  await wait("Created");
+  const state = router().getState();
+  assert.deepEqual(
+    state.tabs[0].stack.slice(-2).map((e) => e.pathname),
+    ["/plain", "/item"],
+  );
+});
+test("forms file refused before network", async (t) => {
+  const { s, wait, seen } = await start(
+    t,
+    {
+      plain:
+        'import {Form} from "welt";export default ()=> <Form method="post"><input name="file" type="file"/><button type="submit">Send</button></Form>',
+      "+error": "export default ({error})=> <p>{error.message}</p>",
+    },
+    {},
+  );
+  await wait("Send");
+  s.tap("Send");
+  await wait("Files cannot be sent from the phone yet.");
+  assert.equal(seen.length, 0);
+});
+test("forms connection lost while submitting leaves fields and retries only on press", async (t) => {
+  const gate = Promise.withResolvers();
+  const { s, wait, seen, stop } = await start(
+    t,
+    { plain: edit, "+error": "export default ({error,retry})=> <button onClick={retry}>{error.message}</button>" },
+    { plain: { action: () => gate.promise } },
+  );
+  await wait("Save");
+  s.type("Kept", "name");
+  s.tap("Save");
+  await wait(() => seen.length === 1);
+  stop();
+  gate.resolve({});
+  await wait("The server could not be reached.");
+  assert.ok(s.describe().elements.some((n) => n.value === "Kept"));
+  assert.equal(seen.length, 1);
+  s.tap("The server could not be reached.");
+  await wait("The server could not be reached.");
+});

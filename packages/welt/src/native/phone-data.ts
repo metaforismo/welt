@@ -1,17 +1,6 @@
 import { createClientDeferredRegistry, hydrateDeferredValues } from "../runtime/deferred.js";
 
-export type Fields = { entries(): IterableIterator<[string, unknown]>; hasFile?: boolean };
-
-export function encodeFields(fields: Fields) {
-  const pairs: string[] = [];
-  for (const [name, value] of fields.entries()) {
-    if (typeof value !== "string") throw Error("Files cannot be sent from the phone yet.");
-    pairs.push(encodeURIComponent(name) + "=" + encodeURIComponent(value));
-  }
-  if (fields.hasFile) throw Error("Files cannot be sent from the phone yet.");
-  return pairs.join("&").replace(/%20/g, "+");
-}
-
+import { encodeFields, type Fields } from "./html.js";
 type Values = Record<string, unknown>;
 type Options = { server: string; buildId?: string; fetch?: typeof fetch; onExternal?: (to: string) => void };
 
@@ -120,7 +109,7 @@ export function createPhoneData({ server, buildId, fetch = globalThis.fetch, onE
     const to = result.__weltRedirect;
     if (typeof to === "string" && (!/^\/(?!\/)/.test(to) || to.includes("\\"))) {
       onExternal?.(to);
-      return { external: true };
+      return { external: true, actionData: undefined, __weltRedirect: undefined };
     }
     return result as { actionData?: unknown; __weltRedirect?: string; external?: boolean };
   }

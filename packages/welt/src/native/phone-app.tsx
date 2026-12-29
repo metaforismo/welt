@@ -44,13 +44,14 @@ interface AppProps {
   loadData?: (route: RouteNode, params: RouteEntry["params"], search: RouteEntry["search"]) => unknown;
   onRouter?: (router: RouterStore) => void;
 }
-type Tab = { id: string; label: string; href: string; icon?: string };
+type Tab = { id: string; label: string; href: string; icon?: string; badge?: string };
 type Frame = { before?: ReactNode; after?: ReactNode; items?: Tab[] };
 const OutletContext = createContext<(frame: Frame) => ReactNode>(() => null);
 const Data = createContext<unknown>(undefined);
 const Location = createContext<RouteEntry | null>(null);
-const Heading = createContext<(title: string, priority: number) => void>(() => {});
-const FirstHeading = createContext<{ first?: string; claim: (id: string) => void } | null>(null);
+type Report = (source: string, title?: string, priority?: number) => void;
+const Heading = createContext<Report>(() => {});
+const FirstHeading = createContext<string | undefined>(undefined);
 const Busy = createContext(false);
 
 export function useParams() {
@@ -109,10 +110,10 @@ function PageTitle({ children, priority }: { children?: ReactNode; priority: num
   const heading = useContext(FirstHeading);
   const id = useId();
   useLayoutEffect(() => {
-    if (priority === 1) heading?.claim(id);
-    report(title, priority);
-  }, [report, title, priority, heading, id]);
-  if (priority === 1 && (!heading || (heading.first && heading.first !== id))) return <h1>{children}</h1>;
+    report(id, title, priority);
+  }, [report, title, priority, id]);
+  useLayoutEffect(() => () => report(id), [report, id]);
+  if (priority === 1 && heading && heading !== id) return <h1>{children}</h1>;
   return null;
 }
 
@@ -169,7 +170,7 @@ function RouteView({
   app: AppProps;
   route: RouteNode;
   entry: RouteEntry;
-  report?: (title: string, priority: number) => void;
+  report?: Report;
 }) {
   const [result, setResult] = useState<{ page?: PageModule; data?: unknown; error?: Error }>({});
   const [loading, setLoading] = useState<PageModule>();
@@ -190,7 +191,7 @@ function RouteView({
         if (!live) return;
         const meta = typeof page.meta === "function" ? page.meta({ data }) : page.meta;
         const title = meta?.find((tag) => tag.title)?.title;
-        if (title) report?.(title, 3);
+        if (title) report?.("meta", title, 3);
         setResult({ page, data });
       })
       .catch((error) => {
@@ -198,6 +199,7 @@ function RouteView({
       });
     return () => {
       live = false;
+      report?.("meta");
     };
   }, [route, app.modules, app.loadData, entry.key, report]);
   const Page = result.page?.default ?? loading?.default;
@@ -223,12 +225,20 @@ function Screen({
   route?: RouteNode;
   update: (key: string, title: string, priority: number) => void;
 }) {
-  const [first, setFirst] = useState<string>();
-  const heading = useMemo(() => ({ first, claim: (id: string) => setFirst((value) => value ?? id) }), [first]);
-  const report = useCallback(
-    (title: string, priority: number) => update(entry.key, title, priority),
-    [entry.key, update],
-  );
+  const [sources, setSources] = useState(new Map<string, { title: string; priority: number }>());
+  const report = useCallback<Report>((id, title, priority = 0) => {
+    setSources((previous) => {
+      const next = new Map(previous);
+      if (title === undefined) next.delete(id);
+      else next.set(id, { title, priority });
+      return next;
+    });
+  }, []);
+  const heading = [...sources].find(([, s]) => s.priority === 1)?.[0];
+  const winner = [...sources.values()].sort((a, b) => b.priority - a.priority)[0];
+  useLayoutEffect(() => {
+    update(entry.key, winner?.title ?? entry.title ?? "", 0);
+  }, [winner, entry.key, entry.title, update]);
   return (
     <Location.Provider value={entry}>
       <Heading.Provider value={report}>
@@ -245,40 +255,26 @@ function Navigation({
   frame,
   layout,
   initial,
-  bind,
 }: {
   app: AppProps;
   frame: Frame;
   layout?: string;
-  initial: RouterStore;
-  bind: (router: RouterStore) => void;
+  initial: ReturnType<typeof createPhoneRouter>;
 }) {
-  const tabs = frame.items;
-  const tabConfig = JSON.stringify(tabs);
-  const router = useMemo(
-    () =>
-      !tabs
-        ? initial
-        : createPhoneRouter(app.tree, app.address, {
-            tabs: tabs?.map((item) => ({
-              id: item.id,
-              title: item.label,
-              initialUrl: item.href,
-              icon: item.icon,
-            })),
-          }),
-    [app.tree, app.address, tabConfig, initial],
-  );
+  const router = initial;
+  const config = JSON.stringify(frame.items);
+  useLayoutEffect(() => {
+    if (frame.items) router.setTabs(frame.items);
+  }, [router, config]);
   const state = useSyncExternalStore(router.subscribe, router.getState);
   const matcher = useMemo(() => createMatcher(app.tree.routes, app.tree), [app.tree]);
   const [titles, setTitles] = useState<Record<string, { title: string; priority: number }>>({});
   const update = useCallback((key: string, title: string, priority: number) => {
-    setTitles((old) => (old[key] && old[key].priority >= priority ? old : { ...old, [key]: { title, priority } }));
+    setTitles((old) => (old[key] && old[key].title === title ? old : { ...old, [key]: { title, priority } }));
   }, []);
   useLayoutEffect(() => {
-    bind(router);
     app.onRouter?.(router);
-  }, [bind, router, app.onRouter]);
+  }, [router, app.onRouter]);
   const [visited, setVisited] = useState<Set<string>>(() => new Set());
   useLayoutEffect(() => {
     const tab = state.tabs[state.activeTab];
@@ -331,14 +327,12 @@ function Navigation({
 
 export function PhoneApp(app: AppProps) {
   const initial = useMemo(() => createPhoneRouter(app.tree, app.address), [app.tree, app.address]);
-  const [router, bind] = useState(initial);
+  const router = initial;
   const state = useSyncExternalStore(router.subscribe, router.getState);
   const root = app.tree.layouts._layout;
-  const entry = initial.getState().stack[0]!;
+  const entry = useMemo(() => initial.getState().stack[0]!, [initial]);
   const active = state.sheets.at(-1) ?? (state.tabs[state.activeTab]?.stack ?? state.stack).at(-1)!;
-  const navigation = (frame: Frame) => (
-    <Navigation initial={initial} bind={bind} app={app} frame={frame} layout={root?.id} />
-  );
+  const navigation = (frame: Frame) => <Navigation initial={initial} app={app} frame={frame} layout={root?.id} />;
   if (!root) return navigation({});
   return (
     <RouterProvider store={router}>

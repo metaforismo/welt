@@ -6,6 +6,8 @@ import { createMemoryRouterStore, type NavigateOptions, type RouteEntry, type Ro
 
 export type PhoneRouterOptions = Pick<CreateRouterStoreOptions, "tabs" | "initialTab">;
 
+type PhoneTab = { id: string; label: string; href: string; icon?: string; badge?: string };
+
 function local(address: string) {
   return (
     typeof address === "string" &&
@@ -19,7 +21,7 @@ export function createPhoneRouter(
   tree: RouteTree,
   address: string,
   options: PhoneRouterOptions = {},
-): RouterStore {
+): RouterStore & { setTabs(items: readonly PhoneTab[]): void } {
   const matcher = createMatcher(tree.routes, tree);
   let sequence = 0;
   function entry(url: string, opts?: NavigateOptions) {
@@ -38,7 +40,7 @@ export function createPhoneRouter(
     return { ...entry, routeId: match?.route.id };
   }
 
-  const tabs = options.tabs?.map((tab) => ({ ...tab, stack: [entry(tab.initialUrl)] })) ?? [];
+  let tabs = options.tabs?.map((tab) => ({ ...tab, stack: [entry(tab.initialUrl)] })) ?? [];
   function tabFor(path: string) {
     let index = -1;
     let length = -1;
@@ -89,8 +91,15 @@ export function createPhoneRouter(
     const index = tabFor(next.pathname);
     const activeTab = index < 0 ? state.activeTab : index;
     const previous = state.tabs[activeTab]?.stack ?? state.stack;
+    const same = (e: RouteEntry) =>
+      e.pathname === next.pathname && JSON.stringify(e.search) === JSON.stringify(next.search);
+    if (!replace && !state.sheets.length && activeTab === state.activeTab && same(previous.at(-1)!)) return;
     const stack =
-      replace || next.presentation === "replace" ? [...previous.slice(0, -1), next] : [...previous, next];
+      !replace && index >= 0 && same(previous[0]!)
+        ? previous.slice(0, 1)
+        : replace || next.presentation === "replace"
+          ? [...previous.slice(0, -1), next]
+          : [...previous, next];
     router.setRootMode(
       state.kind === "tabs"
         ? {
@@ -105,6 +114,28 @@ export function createPhoneRouter(
 
   return {
     ...router,
+    setTabs(items) {
+      const state = router.getState();
+      if (!items.length) return;
+      const selected = state.tabs[state.activeTab]?.id;
+      tabs = items.map(({ id, label, href, icon, badge }) => ({
+        id,
+        title: label,
+        initialUrl: href,
+        icon,
+        badge,
+        stack: [entry(href)],
+      }));
+      const activeTab = Math.max(0, selected ? tabs.findIndex((t) => t.id === selected) : tabFor(target.pathname));
+      const next = tabs.map((tab, i) => {
+        const old = state.tabs.find((t) => t.id === tab.id);
+        const stack = old?.stack ?? (!selected && i === activeTab && !sheet ? state.stack : tab.stack);
+        if (!selected && i === activeTab && stack[0]?.pathname !== tab.initialUrl)
+          return { ...tab, stack: [...tab.stack, ...stack] };
+        return { ...tab, stack };
+      });
+      router.setRootMode({ ...state, kind: "tabs", tabs: next, activeTab, stack: [] });
+    },
     navigate: (to, opts) => visit(to, opts),
     replace: (to, opts) => visit(to, opts, true),
     openSheet(item) {

@@ -1,5 +1,8 @@
 import Foundation
 import JavaScriptCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public struct WeltJSError: Error, Sendable {
     public let message: String
@@ -56,7 +59,9 @@ public final class WeltJSEngine: NSObject {
     private let sqliteRegistry = WeltSqliteRegistry()
     private let bootTime = ProcessInfo.processInfo.systemUptime
 
-    public init(isDevelopment: Bool = true) {
+    private let address: String?
+    public init(isDevelopment: Bool = true, address: String? = nil) {
+        self.address = address
         self.isDevelopment = isDevelopment
         super.init()
     }
@@ -118,6 +123,21 @@ public final class WeltJSEngine: NSObject {
                 completion?(.success(result?.toString() ?? "undefined"))
             }
         }
+    }
+
+    public func openAddress(_ address: String) {
+        performOnJSThread { [weak self] in
+            guard let ctx = self?.context else { return }
+            if let fn = ctx.objectForKeyedSubscript("__weltOnOpen"), !fn.isUndefined {
+                fn.call(withArguments:[address])
+            } else { ctx.setObject(address,forKeyedSubscript:"__weltAddress" as NSString) }
+        }
+    }
+
+    static func externalURL(_ raw: String) -> URL? {
+        guard raw.utf8.count <= 2048, let url = URL(string:raw), let scheme = url.scheme?.lowercased(),
+              ["https","tel","mailto","sms"].contains(scheme), scheme != "https" || url.host != nil else { return nil }
+        return url
     }
 
     public func dispatchEvent(slot: UInt32, gen: UInt32, eventName: String, payloadJSON: String = "{}") {
@@ -186,6 +206,17 @@ public final class WeltJSEngine: NSObject {
     private func installRuntimeAPIs(into ctx: JSContext) {
         ctx.setObject(ctx.globalObject, forKeyedSubscript: "global" as NSString)
         ctx.setObject(ctx.globalObject, forKeyedSubscript: "self" as NSString)
+        ctx.setObject(address ?? "/",forKeyedSubscript:"__weltAddress" as NSString)
+        #if canImport(UIKit)
+        let external: @convention(block) (String) -> Void = { [weak self] raw in
+            guard let url = Self.externalURL(raw) else {
+                if let self, self.isDevelopment { self.delegate?.jsEngine(self,didLog:"warn",message:"WELT_URL: Use https, tel, mailto or sms.") }
+                return
+            }
+            DispatchQueue.main.async { UIApplication.shared.open(url) }
+        }
+        ctx.setObject(external,forKeyedSubscript:"__weltExternal" as NSString)
+        #endif
         ctx.setObject(isDevelopment, forKeyedSubscript: "__DEV__" as NSString)
 
         // console

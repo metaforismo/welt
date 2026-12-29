@@ -7,8 +7,26 @@ import {
   type IosPermissionsConfig,
   type SourceFileInput,
 } from "../device/permissions.js";
+import { loadWeltConfig } from "../config.js";
 import { bundlePhone } from "./bundle.js";
 import { createDevServer, type DevServerHandle } from "./dev-server.js";
+
+export function addressFiles(plist: string, {scheme,domains=[]}: {scheme?:string;domains?:readonly string[]}) {
+  if (!scheme && !domains.length) return;
+  if (scheme) {
+    if (!/^[a-z][a-z0-9+.-]{0,62}$/.test(scheme) || /^(https?|javascript|file|data)$/.test(scheme))
+      throw new Error("WELT_URL: Choose a valid custom scheme.");
+    const types = `<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>${scheme}</string></array></dict></array>`;
+    plist = plist.replace(/<\/dict>\s*<\/plist>\s*$|<\/dict>$/,end=>types+end);
+  }
+  const entries = domains.map(host=>{
+    if (host.length > 253 || !host.split(".").every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)))
+      throw new Error("WELT_URL: Use a domain name without a path or port.");
+    return `<string>applinks:${host}</string>`;
+  });
+  const entitlements = entries.length ? `<plist version="1.0"><dict><key>com.apple.developer.associated-domains</key><array>${entries.join("")}</array></dict></plist>` : undefined;
+  return {plist,entitlements};
+}
 
 function escapePlistXml(value: string): string {
   return value
@@ -235,6 +253,21 @@ export async function runIosCommand(argvOrOptions: readonly string[] | RunIosOpt
   ];
   if (swiftDeviceFlags.length > 0) {
     xcodeArgs.push(`OTHER_SWIFT_FLAGS=$(inherited) ${swiftDeviceFlags.map((f) => `-D${f}`).join(" ")}`);
+  }
+  const {phone} = await loadWeltConfig(process.cwd());
+  if (phone?.scheme || phone?.domains?.length) {
+    const files = addressFiles(readFileSync(join(appProjectDir,"WeltApp","Info.plist"),"utf8"),phone);
+    if (files) {
+      mkdirSync(derivedDataPath,{recursive:true});
+      const info = resolve(derivedDataPath,"Info.plist");
+      writeFileSync(info,files.plist);
+      xcodeArgs.push("INFOPLIST_FILE="+info);
+      if (files.entitlements) {
+        const path = resolve(derivedDataPath,"WeltApp.entitlements");
+        writeFileSync(path,files.entitlements);
+        xcodeArgs.push("CODE_SIGN_ENTITLEMENTS="+path);
+      }
+    }
   }
   xcodeArgs.push("build");
   runChecked("xcodebuild", xcodeArgs);

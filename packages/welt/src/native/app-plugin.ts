@@ -144,7 +144,9 @@ export function phoneAppPlugin(root: string, node = false, release = false): Plu
             : `import { createElement } from "react";
         import Reconciler from "react-reconciler";
         import { mountNativeApp } from ${JSON.stringify(renderer)};
-        globalThis.__weltMountedApp = mountNativeApp(createElement(PhoneApp, {tree, modules, webOnly, phone, loaderIds, dataModule, address:"/"}), undefined, Reconciler);`
+        globalThis.__weltMountedApp = mountNativeApp(createElement(PhoneApp, {tree, modules, webOnly, phone, loaderIds, dataModule,
+          address:globalThis.__weltAddress || "/", onExternal:globalThis.__weltExternal,
+          onRouter:r=>{globalThis.__weltOnOpen=r.onOpen}}), undefined, Reconciler);`
         }`;
     },
     transform(code, id) {

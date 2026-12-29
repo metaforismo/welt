@@ -131,3 +131,5 @@ VoiceOver finds headings by level and treats page headers, navigation, main cont
 A disclosure such as `<details><summary style={{ transitionDuration: "200ms" }}>More</summary>Notes</details>` turns a system chevron as it opens. Reduce Motion removes the turn animation. Hosts without symbols omit the decoration.
 
 Touching a local `<Link href="/items">Items</Link>` starts its data request. A tap within five seconds uses that request. Scrolling cancels it. Set `prefetch={false}` to wait for the tap.
+
+Set `phone: { scheme: "shop", domains: ["shop.example"] }` in the project configuration. Both `shop://items/3` and `https://shop.example/items/3` select the item route. Universal links also require a signed app and the domain’s Apple association file.

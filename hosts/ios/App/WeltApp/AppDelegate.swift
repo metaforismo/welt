@@ -62,7 +62,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             isDevelopment: isDev,
             diagnosticsPort: diagPort,
             launchStartUptime: processStart,
-            updater: activeUpdater
+            updater: activeUpdater,
+            address: (launchOptions?[.url] as? URL)?.absoluteString
         )
 
         let window = UIWindow(frame: UIScreen.main.bounds)
@@ -70,5 +71,20 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window.makeKeyAndVisible()
         self.window = window
         return true
+    }
+
+    private func open(_ url: URL?) -> Bool {
+        guard let url, let host = window?.rootViewController as? WeltHostViewController else { return false }
+        host.jsEngine.openAddress(url.absoluteString)
+        return true
+    }
+
+    func application(_ application: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey:Any] = [:]) -> Bool {
+        open(url)
+    }
+
+    func application(_ application: UIApplication, continue userActivity: NSUserActivity,
+                     restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void) -> Bool {
+        userActivity.activityType == NSUserActivityTypeBrowsingWeb && open(userActivity.webpageURL)
     }
 }

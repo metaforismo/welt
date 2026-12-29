@@ -9,6 +9,7 @@ public struct WeltHostOptions {
     public var isDevelopment: Bool
     public var diagnosticsPort: UInt16?
     public var launchStartUptime: TimeInterval
+    public var address: String?
     public var updater: WeltUpdater?
 
     public init(
@@ -17,7 +18,8 @@ public struct WeltHostOptions {
         isDevelopment: Bool = true,
         diagnosticsPort: UInt16? = nil,
         launchStartUptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        updater: WeltUpdater? = nil
+        updater: WeltUpdater? = nil,
+        address: String? = nil
     ) {
         self.bundleScript = bundleScript
         self.devServerURL = devServerURL
@@ -25,6 +27,7 @@ public struct WeltHostOptions {
         self.diagnosticsPort = diagnosticsPort
         self.launchStartUptime = launchStartUptime
         self.updater = updater
+        self.address = address
     }
 }
 
@@ -50,7 +53,7 @@ public final class WeltHostViewController: UIViewController, WeltJSEngineDelegat
 
     public init(options: WeltHostOptions) {
         self.options = options
-        self.jsEngine = WeltJSEngine(isDevelopment: options.isDevelopment)
+        self.jsEngine = WeltJSEngine(isDevelopment: options.isDevelopment, address: options.address)
         super.init(nibName: nil, bundle: nil)
     }
 

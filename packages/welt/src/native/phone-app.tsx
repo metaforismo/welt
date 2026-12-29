@@ -264,6 +264,10 @@ export function Link({
       href={href}
       onClick={(event) => {
         props.onClick?.(event);
+        if (!event.defaultPrevented && href && !href.startsWith("/") && requests.app.onExternal) {
+          event.preventDefault();
+          requests.app.onExternal(href);
+        }
         if (!event.defaultPrevented && href?.startsWith("/")) {
           event.preventDefault();
           const prepared = held.current?.entry;

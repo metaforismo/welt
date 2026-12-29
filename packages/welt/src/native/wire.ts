@@ -91,6 +91,8 @@ export const WireEventBit = {
   error: 1 << 23,
   message: 1 << 24,
   cancel: 1 << 25,
+  pressIn: 1 << 26,
+  pressCancel: 1 << 27,
 } as const;
 
 export interface WireHandle {

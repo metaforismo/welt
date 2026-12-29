@@ -364,3 +364,22 @@ test("forms connection lost while submitting leaves fields and retries only on p
   s.tap("The server could not be reached.");
   await wait("The server could not be reached.");
 });
+
+test("finger down starts one request, cancellation discards it and tap reuses completion", async t=>{
+  let finished=0;
+  const {s,wait,seen}=await start(t,{
+    "plain+server":'import {Link} from "welt"; export default ()=><Link href="/target">Visit</Link>',
+    "target+server":'import {useLoaderData} from "welt"; export function loader(){};export default ()=><p>{useLoaderData().label}</p>',
+  },{"target+server":{loader:async()=>{await new Promise(r=>setTimeout(r,80));finished++;return {label:"Loaded"};}}});
+  await wait("Visit");
+  assert.ok(s.pressIn("Visit"));
+  await wait(()=>seen.length===1);
+  assert.ok(s.pressCancel("Visit"));
+  await wait(()=>finished===1);
+  assert.ok(s.pressIn("Visit"));
+  await wait(()=>finished===2);
+  assert.equal(seen.length,2);
+  s.tap("Visit");
+  await wait("Loaded");
+  assert.equal(seen.length,2);
+});

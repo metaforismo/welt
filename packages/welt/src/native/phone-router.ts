@@ -51,7 +51,7 @@ export function createPhoneRouter(
   tree: RouteTree & { webSegments?: RouteNode["segments"][] },
   address: string,
   options: PhoneRouterOptions = {},
-): RouterStore & { onOpen(url: string): void; setTabs(items: readonly PhoneTab[]): void } {
+): RouterStore & { prepare(url: string, opts?: NavigateOptions): RouteEntry; onOpen(url: string): void; setTabs(items: readonly PhoneTab[]): void } {
   const matcher = createMatcher(tree.routes, tree);
   let sequence = 0;
   function entry(url: string, opts?: NavigateOptions) {
@@ -134,9 +134,9 @@ export function createPhoneRouter(
   const { target, sheet, state } = start(path && !external(path) ? path : "/");
   const router = createMemoryRouterStore(state);
 
-  function visit(to: string, opts?: NavigateOptions & { preload?: (entry: RouteEntry) => void }, replace = false) {
+  function visit(to: string, opts?: NavigateOptions & { prepared?: RouteEntry; preload?: (entry: RouteEntry) => void }, replace = false) {
     if (!local(to) || external(to)) return;
-    const next = entry(to, opts);
+    const next = opts?.prepared ?? entry(to, opts);
     if (next.presentation === "sheet" || next.presentation === "fullScreen") {
       opts?.preload?.(next);
       router.openSheet(next);
@@ -170,6 +170,7 @@ export function createPhoneRouter(
 
   return {
     ...router,
+    prepare: entry,
     onOpen(url) {
       const path = openAddress(url, options);
       if (path && !external(path)) router.setRootMode(start(path).state);

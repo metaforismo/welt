@@ -176,6 +176,8 @@ export function useKeyboard(): { readonly height: number; readonly visible: bool
 type EventHandler = (payload: Record<string, unknown>) => void;
 
 const EVENT_PROP_MAP: ReadonlyArray<readonly [string, string, number]> = [
+  ["onPressIn", "pressIn", WireEventBit.pressIn],
+  ["onPressCancel", "pressCancel", WireEventBit.pressCancel],
   ["onPress", "press", WireEventBit.press],
   ["onClick", "press", WireEventBit.press],
   ["onLongPress", "longPress", WireEventBit.longPress],
@@ -1381,7 +1383,7 @@ export function mountNativeApp(
       return false; // Refuse stale handle events silently
     }
     for (let p: NativeNodeInstance | null = node; p; p = p.parent) {
-      if (p.props.inert && ["press", "change", "submit", "focus"].includes(eventName)) return false;
+      if (p.props.inert && ["press", "pressIn", "change", "submit", "focus"].includes(eventName)) return false;
     }
     const handler = node.handlers.get(eventName);
     const htmlClick = eventName === "press" && !!htmlMapping(node.tag, node.props);

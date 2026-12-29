@@ -91,6 +91,7 @@ public final class WeltContainerView: UIView, WeltNodeView {
     }
 
     public func configureEvents(mask: UInt32) {
+        WeltPress.install(on:self,mask:mask)
         let wantsPress = (mask & (1 << 0)) != 0
         let wantsLongPress = (mask & (1 << 1)) != 0
 
@@ -225,6 +226,7 @@ public final class WeltTextView: UILabel, WeltNodeView {
     }
 
     public func configureEvents(mask: UInt32) {
+        WeltPress.install(on:self,mask:mask)
         let wantsPress = (mask & (1 << 0)) != 0
         if wantsPress && tapRecognizer == nil {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))

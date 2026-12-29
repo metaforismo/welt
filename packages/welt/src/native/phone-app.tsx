@@ -131,6 +131,11 @@ function remoteData(app: AppProps, publish: (map: Values) => void) {
     );
   }
   return {
+    cancel(key: string) {
+      drop(key);
+      saved.delete(key);
+      data?.status.delete(key);
+    },
     load,
     drop,
     client,
@@ -230,15 +235,42 @@ export function Link({
 }: React.ComponentProps<"a"> & { sheet?: boolean; prefetch?: boolean }) {
   const router = useRouter();
   const requests = useContext(Requests);
+  const remote = requests.app.remote;
+  const held = useRef<{entry:RouteEntry; timer:ReturnType<typeof setTimeout>} | undefined>(undefined);
+  function cancel() {
+    if (!held.current) return;
+    clearTimeout(held.current.timer);
+    remote?.cancel(held.current.entry.key);
+    held.current = undefined;
+  }
+  useEffect(() => cancel,[href,remote]);
+  const press = remote && prefetch !== false && href && /^\/(?!\/)/.test(href) ? {
+    onPressIn() {
+      cancel();
+      const entry = (router as ReturnType<typeof createPhoneRouter>).prepare(href, { presentation: sheet ? "sheet" : undefined });
+      const id = (entry as RouteEntry & { routeId?: string }).routeId;
+      if (!id) return;
+      held.current = {entry,timer:setTimeout(cancel,5000)};
+      remote.load(requests.app.tree.byId[id]!,entry,true)?.catch(() => {
+        if (held.current?.entry === entry) cancel();
+      });
+    },
+    onPressCancel: cancel,
+  } : {};
   return (
     <a
+      {...press}
       {...props}
       href={href}
       onClick={(event) => {
         props.onClick?.(event);
         if (!event.defaultPrevented && href?.startsWith("/")) {
           event.preventDefault();
+          const prepared = held.current?.entry;
+          if (held.current) clearTimeout(held.current.timer);
+          held.current = undefined;
           const options = {
+            prepared,
             presentation: sheet ? ("sheet" as const) : undefined,
             preload: prefetch
               ? (entry: RouteEntry & { routeId?: string }) => {

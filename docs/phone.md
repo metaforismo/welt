@@ -129,3 +129,5 @@ Use `const response = await fetch(url, { signal: AbortSignal.timeout(5000) })` t
 VoiceOver finds headings by level and treats page headers, navigation, main content, sidebars, search and footers as landmarks. For example, `<nav aria-label="Collections"><h2>Albums</h2></nav>` names the landmark and keeps its heading reachable. An unlabeled navigation or main region adds no spoken label.
 
 A disclosure such as `<details><summary style={{ transitionDuration: "200ms" }}>More</summary>Notes</details>` turns a system chevron as it opens. Reduce Motion removes the turn animation. Hosts without symbols omit the decoration.
+
+Touching a local `<Link href="/items">Items</Link>` starts its data request. A tap within five seconds uses that request. Scrolling cancels it. Set `prefetch={false}` to wait for the tap.

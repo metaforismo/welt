@@ -175,6 +175,10 @@ export interface SimulatorActionResult {
 /** Product-agnostic interactive simulator session interface. */
 export interface SimulatorSession {
   describe(): SimulatorScreenDescription;
+  /** Begin a press at the target origin. */
+  pressIn(target: string): boolean;
+  /** Cancel a press before activation. */
+  pressCancel(target: string): boolean;
   tap(target: string | { readonly x: number; readonly y: number }): SimulatorActionResult;
   type(text: string, target?: string): SimulatorActionResult;
   enter(): SimulatorActionResult;
@@ -1484,6 +1488,14 @@ export async function createSimulatorSession(
   };
 
   return {
+    pressIn(target) {
+      const n = findTarget(target);
+      return !!n && mounted.dispatchEvent(n.slot,n.gen,"pressIn",'{"x":0,"y":0}');
+    },
+    pressCancel(target) {
+      const n = findTarget(target);
+      return !!n && mounted.dispatchEvent(n.slot,n.gen,"pressCancel","{}");
+    },
     describe(): SimulatorScreenDescription {
       const elements: SimulatorElementDescription[] = [];
       for (const n of documentOrder()) {

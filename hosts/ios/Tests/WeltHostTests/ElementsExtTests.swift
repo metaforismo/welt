@@ -91,3 +91,16 @@ extension ElementsExtTests {
     }
 }
 #endif
+
+#if canImport(UIKit)
+extension ElementsExtTests {
+    @MainActor func testPressSubscription() throws {
+        let s = Screen()
+        s.send(.props(1,["accessibilityLabel":.string("Link")],create:.text),.insert(1),Row(8,1,1 | (3 << 26)))
+        let view = try s.view()
+        XCTAssertTrue(view.gestureRecognizers?.contains { $0 is WeltPress } == true)
+        s.send(Row(8,1,1))
+        XCTAssertFalse(view.gestureRecognizers?.contains { $0 is WeltPress } == true)
+    }
+}
+#endif

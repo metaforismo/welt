@@ -108,9 +108,11 @@ export const EventBit = {
   error: 1 << 23,
   message: 1 << 24,
   cancel: 1 << 25,
+  pressIn: 1 << 26,
+  pressCancel: 1 << 27,
 } as const;
 
-export const VALID_EVENT_MASK_LO = 0x03ff_ffff;
+export const VALID_EVENT_MASK_LO = 0x0fff_ffff;
 
 export const StyleValueTag = {
   Auto: 0,

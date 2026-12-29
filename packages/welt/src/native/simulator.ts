@@ -1041,6 +1041,12 @@ export async function createSimulatorSession(
             scroll_offset_y: n.scrollY,
             shows_indicators: n.props["showsIndicators"] !== false,
           };
+          for (const cid of n.children) {
+            const c = nodes.get(cid);
+            if (c && c.visibleOnScreen && c.kind !== WireElementKind.RawText) {
+              children.push(toRenderNode(c, viewPath, depth + 1));
+            }
+          }
           break;
         case WireElementKind.List: {
           const rawItems = Array.isArray(n.props["items"]) ? (n.props["items"] as Array<Record<string, unknown>>) : [];

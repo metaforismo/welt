@@ -5,14 +5,10 @@ import {
   CommitBuilder,
   ElementKind,
   INDEX_APPEND,
+  ProtocolState,
   ROOT_HANDLE,
-  StyleProp,
-  applyCommit,
-  createProtocolState,
-  decodeCommit,
-  makeHandle,
-  styleDim,
-  styleEnum,
+  StylePropId,
+  StyleValueTag,
 } from "../../packages/protocol/dist/index.js";
 import { buildPhoneBundle } from "../../test/phone/build-bundle.mjs";
 import {
@@ -31,17 +27,23 @@ const PORT = Number(process.env.WELT_DIAG_PORT ?? 19423);
 
 // 1. Measure TS protocol encode + decode + validate of 1,000 rows (each row = container + title Text = 2,001 nodes)
 function build1kCommit(seq) {
-  const b = new CommitBuilder(seq, 1); // FLAG_RESET
-  const listH = makeHandle(1, 1);
+  const b = new CommitBuilder(seq).setReset();
+  const listH = { slot: 1, gen: 1 };
   b.create(listH, ElementKind.View);
-  b.setStyle(listH, [styleEnum(StyleProp.FlexDirection, 2), styleDim(StyleProp.Width, 393)]);
+  b.setNodeStyle(listH, [
+    { propId: StylePropId.flexDirection, tag: StyleValueTag.Enum, value: 2 },
+    { propId: StylePropId.width, tag: StyleValueTag.Px, value: 393 },
+  ]);
   b.insert(listH, ROOT_HANDLE, INDEX_APPEND);
 
   for (let i = 0; i < ROWS; i++) {
-    const rowH = makeHandle(2 + i * 2, 1);
-    const txtH = makeHandle(3 + i * 2, 1);
-    b.create(rowH, ElementKind.View, { testID: `r-${i}` });
-    b.setStyle(rowH, [styleDim(StyleProp.Height, 60), styleDim(StyleProp.PaddingLeft, 16)]);
+    const rowH = { slot: 2 + i * 2, gen: 1 };
+    const txtH = { slot: 3 + i * 2, gen: 1 };
+    b.create(rowH, ElementKind.View, { props: { testID: `r-${i}` } });
+    b.setNodeStyle(rowH, [
+      { propId: StylePropId.height, tag: StyleValueTag.Px, value: 60 },
+      { propId: StylePropId.paddingLeft, tag: StyleValueTag.Px, value: 16 },
+    ]);
     b.insert(rowH, listH, INDEX_APPEND);
     b.create(txtH, ElementKind.Text);
     b.setText(txtH, `Row #${i + 1} — benchmark payload`);
@@ -55,9 +57,8 @@ const buf = build1kCommit(1);
 const encodeMs = performance.now() - tEnc0;
 
 const tDec0 = performance.now();
-const decoded = decodeCommit(buf);
-const state = createProtocolState();
-const applyRes = applyCommit(state, decoded.value);
+const state = new ProtocolState();
+const applyRes = state.applyBuffer(buf);
 const decodeAndValidateMs = performance.now() - tDec0;
 if (!applyRes.ok) throw new Error(`TS apply failed: ${applyRes.error.reason}`);
 

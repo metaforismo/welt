@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadWeltConfig, type AdapterName } from "../config.js";
 import { startBuiltServer } from "../deploy/node.js";
 import { RouteTreeError } from "../router/core/types.js";
 import { discoverRouteTree } from "../router/scan.js";
 import { generateRouteTypes } from "../router/typegen.js";
+import { formatJunitXml, runWeltTests, type WeltTestRunResult } from "../test/runner.js";
+import type { TestTarget } from "../test/types.js";
 import { buildProject } from "../vite/build.js";
 import { startDevServer } from "../vite/dev.js";
 import { runCheck } from "./check.js";
@@ -35,7 +37,19 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
         if (
           next !== undefined &&
           !next.startsWith("-") &&
-          ["root", "port", "host", "adapter", "template", "welt-version"].includes(key)
+          [
+            "root",
+            "port",
+            "host",
+            "adapter",
+            "template",
+            "welt-version",
+            "target",
+            "url",
+            "workers",
+            "filter",
+            "junit",
+          ].includes(key)
         ) {
           flags[key] = next;
           i++;
@@ -72,13 +86,13 @@ function emit(
 const HELP_TEXT = `Welt CLI
 
 Usage:
-  welt create <dir> [--template blank|tabs] [--json]
+  welt create <dir> [--template blank|tabs|full] [--json]
   welt dev [--root dir] [--port 3000] [--host 127.0.0.1] [--json]
   welt build [--root dir] [--adapter static|node|bun|deno|vercel|cloudflare|docker] [--json]
   welt start [--root dir] [--port 3000] [--host 127.0.0.1] [--json]
   welt types [--root dir] [--json]
   welt check [--root dir] [--no-types] [--json]
-  welt test [files...] [--root dir] [--json]`;
+  welt test [files...] [--target web|phone|all] [--url url] [--workers n] [--watch] [--junit [file]] [--filter text] [--root dir] [--json]`;
 
 const VALID_ADAPTERS: ReadonlySet<string> = new Set([
   "static",
@@ -267,27 +281,82 @@ async function main(): Promise<void> {
       }
 
       case "test": {
-        const targets = parsed.positionals.length > 0 ? [...parsed.positionals] : ["test"];
-        const res = spawnSync(process.execPath, ["--test", ...targets], {
-          cwd: root,
-          encoding: "utf8",
-          stdio: asJson ? ["ignore", "pipe", "pipe"] : "inherit",
-        });
-        const ok = res.status === 0;
-        if (asJson) {
+        const targetRaw =
+          typeof parsed.flags.target === "string" ? parsed.flags.target : "web";
+        if (targetRaw !== "web" && targetRaw !== "phone" && targetRaw !== "all") {
           emit(
-            true,
+            asJson,
             {
-              ok,
-              code: ok ? CLI_CODES.OK : CLI_CODES.ERR_CHECK,
-              exitCode: res.status ?? 1,
-              stdout: res.stdout ?? "",
-              stderr: res.stderr ?? "",
+              ok: false,
+              code: CLI_CODES.ERR_USAGE,
+              message: `Unknown target "${targetRaw}". Expected web, phone, or all.`,
             },
-            "",
+            `Unknown target "${targetRaw}".`,
           );
+          process.exit(EXIT_USAGE);
         }
-        process.exit(ok ? EXIT_OK : EXIT_ERROR);
+        const workersRaw =
+          typeof parsed.flags.workers === "string" ? Number(parsed.flags.workers) : undefined;
+        const junitFlag = parsed.flags.junit;
+        const isWatch = Boolean(parsed.flags.watch);
+
+        const printResult = (res: WeltTestRunResult): void => {
+          if (typeof junitFlag === "string") {
+            writeFileSync(resolve(root, junitFlag), formatJunitXml(res), "utf8");
+          } else if (junitFlag === true && !asJson) {
+            process.stdout.write(formatJunitXml(res));
+            return;
+          }
+
+          const lines: string[] = [];
+          for (const t of res.tests) {
+            const mark = t.status === "passed" ? "PASS" : t.status === "skipped" ? "SKIP" : "FAIL";
+            lines.push(`${mark} [${t.target}] ${t.name} (${t.durationMs} ms)`);
+            if (t.error) {
+              lines.push(
+                t.error.message
+                  .split("\n")
+                  .map((l) => `  ${l}`)
+                  .join("\n"),
+              );
+            }
+          }
+          lines.push(
+            `${res.passed} passed, ${res.failed} failed, ${res.skipped} skipped in ${res.durationMs} ms.`,
+          );
+
+          emit(
+            asJson,
+            {
+              ok: res.ok,
+              code: res.ok ? CLI_CODES.OK : CLI_CODES.ERR_TEST,
+              passed: res.passed,
+              failed: res.failed,
+              skipped: res.skipped,
+              durationMs: res.durationMs,
+              tests: res.tests,
+              ...(typeof junitFlag === "string" ? { junitFile: resolve(root, junitFlag) } : {}),
+            },
+            lines.join("\n"),
+          );
+        };
+
+        const res = await runWeltTests({
+          root,
+          files: parsed.positionals,
+          target: targetRaw as TestTarget | "all",
+          url: typeof parsed.flags.url === "string" ? parsed.flags.url : undefined,
+          workers: workersRaw && Number.isFinite(workersRaw) ? workersRaw : undefined,
+          filter: typeof parsed.flags.filter === "string" ? parsed.flags.filter : undefined,
+          watch: isWatch,
+          json: asJson,
+          junit: junitFlag,
+          onWatchRun: printResult,
+        });
+        if (!isWatch) {
+          printResult(res);
+        }
+        process.exit(res.ok ? EXIT_OK : EXIT_ERROR);
       }
 
       case "run": {

@@ -289,7 +289,7 @@ const ITEMS: Record<string, { title: string; summary: string }> = {
 export async function loader(ctx: LoaderContext) {
   const id = ctx.params.id ?? "";
   const item = ITEMS[id];
-  if (!item) return notFound();
+  if (!item) throw notFound();
   return { id, ...item };
 }
 

@@ -16,7 +16,7 @@ interface CartLine {
 
 export async function loader(ctx: LoaderContext) {
   const lang = ctx.params.lang;
-  if (!isLang(lang)) return notFound();
+  if (!isLang(lang)) throw notFound();
   const cartId = readExistingCartId(ctx.cookies);
   const rawCart = cartId ? getCart(cartId) : {};
   const products = listProducts();
@@ -36,7 +36,7 @@ export async function loader(ctx: LoaderContext) {
 
 export async function action(ctx: ActionContext) {
   const lang = ctx.params.lang;
-  if (!isLang(lang)) return notFound();
+  if (!isLang(lang)) throw notFound();
   const cartId = ensureCartId(ctx.cookies);
   const rawIntent = String(ctx.fields.intent ?? "add");
   const slug = String(ctx.fields.slug ?? "");

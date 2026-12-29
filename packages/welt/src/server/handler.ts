@@ -17,6 +17,7 @@ import {
 import { computeEtag, defaultCache, type RevalidationCache } from "./cache.js";
 import {
   Cookies,
+  NOT_FOUND_SYMBOL,
   SafeHeaders,
   buildRedirectResponse,
   isWeltNotFound,
@@ -56,6 +57,33 @@ export interface ActionContext extends LoaderContext {
   readonly fields: Readonly<Record<string, string | readonly string[]>>;
 }
 
+type DisallowNotFound<T> = [Extract<Awaited<T>, WeltNotFound>] extends [never]
+  ? T & { readonly [NOT_FOUND_SYMBOL]?: never }
+  : { readonly __weltError: "Throw notFound() instead of returning it." };
+
+type DefaultRouteReturn =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | void
+  | Response
+  | WeltRedirect
+  | { readonly [NOT_FOUND_SYMBOL]?: never };
+
+export type LoaderFunction<TData = DefaultRouteReturn> = (
+  ctx: LoaderContext,
+) =>
+  | (TData extends DefaultRouteReturn ? TData : DisallowNotFound<TData>)
+  | Promise<TData extends DefaultRouteReturn ? TData : DisallowNotFound<TData>>;
+
+export type ActionFunction<TData = DefaultRouteReturn> = (
+  ctx: ActionContext,
+) =>
+  | (TData extends DefaultRouteReturn ? TData : DisallowNotFound<TData>)
+  | Promise<TData extends DefaultRouteReturn ? TData : DisallowNotFound<TData>>;
+
 export interface MiddlewareContext {
   readonly request: Request;
   readonly url: URL;
@@ -66,26 +94,44 @@ export interface MiddlewareContext {
   readonly env?: unknown;
 }
 
-export type MiddlewareReturn = Response | WeltRedirect | WeltNotFound;
+export type MiddlewareReturn = Response | WeltRedirect;
 
 export type MiddlewareFunction = (
   ctx: MiddlewareContext,
   next: () => Promise<Response>,
 ) => Promise<MiddlewareReturn> | MiddlewareReturn;
 
-export interface ApiContext {
+export type InferSchemaOutput<T> = T extends {
+  readonly "~standard": {
+    readonly types: { readonly output: infer Output };
+  };
+}
+  ? Output
+  : T extends {
+        readonly "~standard": {
+          readonly validate: (value: unknown) => infer Res | Promise<infer Res>;
+        };
+      }
+    ? Res extends { readonly value?: infer Output }
+      ? Exclude<Output, undefined>
+      : unknown
+    : T;
+
+export interface ApiContext<TBody = unknown> {
   readonly request: Request;
   readonly url: URL;
   readonly params: Readonly<Record<string, string | undefined>>;
   readonly search: Readonly<Record<string, string | readonly string[]>>;
-  readonly body: unknown;
+  readonly body: InferSchemaOutput<TBody>;
   readonly headers: SafeHeaders;
   readonly cookies: Cookies;
   readonly context: Record<string, unknown>;
   readonly env?: unknown;
 }
 
-export type ApiHandler = (ctx: ApiContext) => Promise<Response> | Response;
+export type ApiHandler<TBody = unknown> = (
+  ctx: ApiContext<TBody>,
+) => Promise<Response> | Response;
 
 export interface ServerRouteModule extends RouteModule {
   readonly middleware?: MiddlewareFunction;

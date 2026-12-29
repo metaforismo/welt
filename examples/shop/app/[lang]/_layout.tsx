@@ -22,7 +22,7 @@ export interface LangLayoutData {
 export async function loader(ctx: LoaderContext) {
   const rawLang = ctx.params.lang;
   if (!isLang(rawLang)) {
-    return notFound();
+    throw notFound();
   }
   const cartId = readExistingCartId(ctx.cookies);
   const cartCount = cartId ? getCartCount(cartId) : 0;

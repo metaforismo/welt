@@ -73,7 +73,7 @@ if (okRes.status !== 201) throw new Error(`Expected 201, got ${okRes.status}`);
 
 ## Redirects and 404
 
-Return or throw `redirect("/path", 302)` or `notFound()` from any loader, action, or middleware. Open redirects (`//evil.example`, `javascript:`, backslashes, and unapproved cross-origin URLs) are blocked with `WELT_ERR_OPEN_REDIRECT`.
+Return or throw `redirect("/path", 302)`, and throw `notFound()`, from any loader, action, or middleware. Open redirects (`//evil.example`, `javascript:`, backslashes, and unapproved cross-origin URLs) are blocked with `WELT_ERR_OPEN_REDIRECT`.
 
 ## Server-only code and environment variables
 

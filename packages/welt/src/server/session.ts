@@ -151,7 +151,7 @@ export function createCookieSession<T extends object>(
     },
 
     clear(cookies: Cookies): void {
-      cookies.delete(name, cookieOpts.path);
+      cookies.delete(name, { path: cookieOpts.path });
     },
   };
 }

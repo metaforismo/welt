@@ -1,9 +1,13 @@
 export {
   createRequestHandler,
   type LoaderContext,
+  type LoaderFunction,
   type ActionContext,
+  type ActionFunction,
   type MiddlewareContext,
+  type MiddlewareReturn,
   type MiddlewareFunction,
+  type InferSchemaOutput,
   type ApiHandler,
   type ApiContext,
   type ServerRouteModule,
@@ -23,6 +27,7 @@ export {
   type WeltRedirect,
   type WeltNotFound,
   type CookieSetOptions,
+  type CookieDeleteOptions,
 } from "./responses.js";
 
 export {

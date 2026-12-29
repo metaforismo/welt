@@ -8,7 +8,7 @@ import {
 } from "./security.js";
 
 const REDIRECT_SYMBOL = Symbol.for("welt.redirect");
-const NOT_FOUND_SYMBOL = Symbol.for("welt.notFound");
+export const NOT_FOUND_SYMBOL: unique symbol = Symbol.for("welt.notFound") as never;
 
 export interface RedirectInit {
   readonly status?: 301 | 302 | 303 | 307 | 308;
@@ -116,6 +116,10 @@ export function buildRedirectResponse(
   return new Response(null, { status: redir.status, headers });
 }
 
+/**
+ * Creates a 404 sentinel to be thrown from a loader, action, or middleware (`throw notFound()`).
+ * Do not return it from typed loaders, actions, or middleware.
+ */
 export function notFound(data?: unknown): WeltNotFound {
   return { [NOT_FOUND_SYMBOL]: true, data };
 }
@@ -176,6 +180,15 @@ export interface CookieSetOptions {
   readonly sameSite?: "Lax" | "Strict" | "None";
 }
 
+export interface CookieDeleteOptions {
+  readonly path?: string;
+  readonly httpOnly?: boolean;
+  readonly secure?: boolean;
+  readonly sameSite?: "Lax" | "Strict" | "None";
+}
+
+let warnedLegacyCookieDelete = false;
+
 export class Cookies {
   private readonly parsed: Record<string, string>;
   private readonly outHeaders: SafeHeaders;
@@ -224,7 +237,26 @@ export class Cookies {
     this.outHeaders.append("set-cookie", parts.join("; "));
   }
 
-  delete(name: string, path = "/"): void {
-    this.set(name, "", { path, maxAge: 0 });
+  delete(name: string, options?: CookieDeleteOptions): void;
+  /** @deprecated Pass an options object `{ path }` instead of a string path. Will be removed in 0.2.0. */
+  delete(name: string, path: string): void;
+  delete(name: string, optionsOrPath: CookieDeleteOptions | string = {}): void {
+    if (typeof optionsOrPath === "string") {
+      if (!warnedLegacyCookieDelete) {
+        warnedLegacyCookieDelete = true;
+        console.warn(
+          "[welt] cookies.delete(name, path) with a string path is deprecated and will be removed in 0.2.0. Use cookies.delete(name, { path }).",
+        );
+      }
+      this.set(name, "", { path: optionsOrPath, maxAge: 0 });
+      return;
+    }
+    this.set(name, "", {
+      path: optionsOrPath.path ?? "/",
+      httpOnly: optionsOrPath.httpOnly,
+      secure: optionsOrPath.secure,
+      sameSite: optionsOrPath.sameSite,
+      maxAge: 0,
+    });
   }
 }

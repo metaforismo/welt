@@ -685,7 +685,7 @@ export async function action(ctx: ActionContext) {
     notes,
     updatedAt: Date.now(),
   });
-  if (!updated) return notFound();
+  if (!updated) throw notFound();
   return { saved: true, title: updated.title };
 }
 
@@ -904,7 +904,7 @@ export async function action(ctx: ActionContext) {
       sameSite: "Lax",
     });
   } else {
-    ctx.cookies.delete("welt_theme", "/");
+    ctx.cookies.delete("welt_theme", { path: "/" });
   }
 
   return { saved: true, workspaceName, theme };

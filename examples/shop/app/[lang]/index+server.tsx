@@ -19,7 +19,7 @@ export function generateStaticParams() {
 
 export async function loader(ctx: LoaderContext) {
   const lang = ctx.params.lang;
-  if (!isLang(lang)) return notFound();
+  if (!isLang(lang)) throw notFound();
   const products = listProducts();
   const recommendations = getSlowRecommendations();
   return defer({

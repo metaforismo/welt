@@ -32,7 +32,7 @@ Welt builds one React 19 + Vite 8 project as a website and a phone app. Peers: `
 - Modes: `+static`, `+server`, `+client`, `+api`. Boundaries: `_layout.tsx` (`<Slot />`), `_middleware.ts`, `+error.tsx`, `+not-found.tsx`, `+loading.tsx`.
 - `loader(ctx)` & `action(ctx)` run on the server and are stripped from client bundles. Only `PUBLIC_*` env vars reach client code (`WELT_ERR_ENV_LEAK`).
 - `export const client = false;` on `+static` routes emits 0 `<script>` tags (`WELT_ERR_ZERO_JS` on hooks/handlers).
-- Sessions: `createCookieSession<T>({ name, secret, maxAge })` in `welt/server` (`.get`, `.set`, `.clear`). Cookies: `ctx.cookies.delete(name, path)`. Throw `throw notFound()` in typed loaders.
+- Sessions: `createCookieSession<T>({ name, secret, maxAge })` in `welt/server` (`.get`, `.set`, `.clear`). Cookies: `ctx.cookies.delete(name, { path })`. Throw `throw notFound()` in loaders, actions, and middleware. Typed API bodies: `ApiContext<typeof bodySchema>`.
 - Streaming: `defer({ fast, slow })` + `<Await resolve={...} fallback={...}>`.
 - Caching: `revalidate`, `tags`, `revalidateTag`, `revalidatePath`; `Cookie`/`Authorization` bypasses public cache and `Set-Cookie` is never cached publicly.
 

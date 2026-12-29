@@ -54,7 +54,7 @@ if (url !== "/en/search?q=boot") throw new Error(`Unexpected href: ${url}`);
 
 ## Two languages in the path
 
-Place localized routes under `app/[lang]/` with `app/[lang]/_layout.tsx` validating `params.lang`, returning `notFound()` for unsupported locales, and setting `<html lang>` via `meta`:
+Place localized routes under `app/[lang]/` with `app/[lang]/_layout.tsx` validating `params.lang`, throwing `notFound()` for unsupported locales, and setting `<html lang>` via `meta`:
 
 ```ts welt-example:routes-meta
 const meta = ({ params }: { params: Record<string, string | undefined> }) => [

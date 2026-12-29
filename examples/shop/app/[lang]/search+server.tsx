@@ -29,7 +29,7 @@ export function generateStaticParams() {
 
 export async function loader(ctx: LoaderContext) {
   const lang = ctx.params.lang;
-  if (!isLang(lang)) return notFound();
+  if (!isLang(lang)) throw notFound();
   const query = ctx.search as unknown as SearchQuery;
   const results = searchProducts(query.q ?? "", query.category ?? "all");
   return {

@@ -10,7 +10,7 @@ export function generateStaticParams() {
 
 export function loader(ctx: LoaderContext) {
   const lang = ctx.params.lang;
-  if (!isLang(lang)) return notFound();
+  if (!isLang(lang)) throw notFound();
   return { lang };
 }
 

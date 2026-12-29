@@ -76,8 +76,8 @@ export function GET(ctx: ApiContext) {
   return json({ products });
 }
 
-export function POST(ctx: ApiContext) {
-  const input = ctx.body as CreateProductInput;
+export function POST(ctx: ApiContext<typeof bodySchema>) {
+  const input = ctx.body;
   const created: Product = {
     slug: input.slug,
     category: input.category,

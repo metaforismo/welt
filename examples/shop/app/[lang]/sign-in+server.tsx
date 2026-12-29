@@ -11,7 +11,7 @@ export function generateStaticParams() {
 
 export async function loader(ctx: LoaderContext) {
   const lang = ctx.params.lang;
-  if (!isLang(lang)) return notFound();
+  if (!isLang(lang)) throw notFound();
   const session = await staffSession.get(ctx.cookies);
   const next = typeof ctx.search.next === "string" ? ctx.search.next : `/${lang}/admin`;
   return { lang, email: session?.email ?? null, next };
@@ -19,7 +19,7 @@ export async function loader(ctx: LoaderContext) {
 
 export async function action(ctx: ActionContext) {
   const lang = ctx.params.lang;
-  if (!isLang(lang)) return notFound();
+  if (!isLang(lang)) throw notFound();
   const intent = String(ctx.fields.intent ?? "sign-in");
   if (intent === "sign-out") {
     staffSession.clear(ctx.cookies);

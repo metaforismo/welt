@@ -20,9 +20,9 @@ export function generateStaticParams() {
 export async function loader(ctx: LoaderContext) {
   const lang = ctx.params.lang;
   const slug = ctx.params.slug;
-  if (!isLang(lang) || !slug) return notFound();
+  if (!isLang(lang) || !slug) throw notFound();
   const product = getProductBySlug(slug);
-  if (!product) return notFound();
+  if (!product) throw notFound();
   ctx.tags("products", `product:${slug}`);
   return {
     lang,

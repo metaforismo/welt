@@ -15,7 +15,7 @@ export const sitemap = false;
 
 export async function loader(ctx: LoaderContext) {
   const lang = ctx.params.lang;
-  if (!isLang(lang)) return notFound();
+  if (!isLang(lang)) throw notFound();
   const staff = ctx.context.staff as StaffSession | undefined;
   return {
     lang,
@@ -27,7 +27,7 @@ export async function loader(ctx: LoaderContext) {
 
 export async function action(ctx: ActionContext) {
   const lang = ctx.params.lang;
-  if (!isLang(lang)) return notFound();
+  if (!isLang(lang)) throw notFound();
   const intent = String(ctx.fields.intent ?? "");
 
   if (intent === "fail") {

@@ -43,7 +43,6 @@ export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
   ol: { htmlTag: "ol", kind: WireElementKind.View, defaultRole: "list", note: "Ordered list container" },
   li: { htmlTag: "li", kind: WireElementKind.View, defaultRole: "listitem", defaultStyle: { flexDirection: "row" }, note: "List item container" },
   figure: { htmlTag: "figure", kind: WireElementKind.View, note: "Figure container" },
-  figcaption: { htmlTag: "figcaption", kind: WireElementKind.Text, note: "Caption text" },
   p: { htmlTag: "p", block: true, kind: WireElementKind.Text, note: "Paragraph UILabel" },
   span: { htmlTag: "span", kind: WireElementKind.Text, note: "Inline text span" },
   label: { htmlTag: "label", kind: WireElementKind.Pressable, note: "Label text" },
@@ -55,6 +54,11 @@ export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
   code: { htmlTag: "code", kind: WireElementKind.Text, defaultStyle: { fontFamily: "monospace" }, note: "Monospace code" },
   pre: { htmlTag: "pre", kind: WireElementKind.Text, defaultStyle: { fontFamily: "monospace" }, note: "Preformatted monospace" },
   a: { htmlTag: "a", defaultStyle: { textDecoration: "underline" }, kind: WireElementKind.Text, defaultRole: "link", note: "Hyperlink text" },
+  picture: { htmlTag:"picture", kind:WireElementKind.View, note:"Responsive image" },
+  source: { htmlTag:"source", kind:WireElementKind.View, note:"Image candidate" },
+  figcaption: { htmlTag:"figcaption", kind:WireElementKind.Text, textStyle:"footnote", defaultStyle:{fontSize:13,color:"secondaryLabel"}, note:"Figure caption" },
+  video: { htmlTag:"video", kind:WireElementKind.Video, note:"Video player" },
+  audio: { htmlTag:"audio", kind:WireElementKind.Video, defaultStyle:{height:44,flexDirection:"row",alignItems:"center"}, note:"Audio player" },
   img: { htmlTag: "img", kind: WireElementKind.Image, defaultRole: "image", note: "Native UIImageView" },
   button: { htmlTag: "button", kind: WireElementKind.Button, defaultRole: "button", note: "Native UIButton" },
   input: { htmlTag: "input", kind: WireElementKind.TextField, note: "Maps by type: checkbox->Switch, range->Slider, date/time->DatePicker, else TextField" },
@@ -248,6 +252,17 @@ function declarations(tag: string, props: Props): WeltStyleObject {
   if (Array.isArray(raw)) {
     for (const item of raw.flat(4)) if (item && typeof item === "object") Object.assign(result,item);
   } else if (raw && typeof raw === "object") Object.assign(result,raw);
+  if (tag==="img" || tag==="video") {
+    delete result.objectFit;
+    const w=Number(props.width), h=Number(props.height);
+    if(w>0 && h>0) {
+      result.aspectRatio ??= w/h;
+      if(typeof result.width==="number") result.height ??= result.width*h/w;
+      else if(typeof result.height==="number") result.width ??= result.height*w/h;
+    }
+    if(w>0 && result.width==null) result.width=w;
+    if(h>0 && result.height==null && !(w>0 && typeof result.width==="string")) result.height=h;
+  }
   if (tag === "ul" || tag === "ol") {
     for (const key of ["listStyle", "listStyleType", "list-style"]) if (result[key] === "none") delete result[key];
   }
@@ -433,7 +448,7 @@ export function inputKind(p: Props) {
   return { kind, defaultRole };
 }
 export function invisible(tag: string, p: Props) {
-  return !!p.hidden || (tag === "input" && ["file", "hidden"].includes(inputType(p)));
+  return tag==="source" || (tag==="audio" && !p.controls) || !!p.hidden || (tag === "input" && ["file", "hidden"].includes(inputType(p)));
 }
 export function controlProps(tag: string, p: Props, out: Props) {
   if (tag === "input") {
@@ -768,5 +783,64 @@ export function syncForms(container: import("./renderer.js").NativeContainer, se
       else if (form && ["submit", "image"].includes(typeOf(n))) submit(form, n, roots, send);
     };
     if (form && n.tag === "button") press(n);
+  }
+}
+
+function matchesSource(p: Props, env: NativeEnvironment) {
+  if (p.type && !/^image\/(jpeg|png|gif|webp|heic|avif)$/i.test(String(p.type))) return false;
+  if (!p.media) return true;
+  const query = String(p.media).trim();
+  if (/^\(prefers-color-scheme:\s*dark\)$/.test(query)) return env.colorScheme === "dark";
+  const match = /^\((min|max)-width:\s*([\d.]+)px\)$/.exec(query);
+  return (
+    !!match && (match[1] === "min" ? env.window.width >= Number(match[2]) : env.window.width <= Number(match[2]))
+  );
+}
+
+export function imageSource(node: Node, env: NativeEnvironment) {
+  const parent = node.parent;
+  const source =
+    parent?.tag === "picture"
+      ? parent.children.find((n) => n.tag === "source" && n.props.srcSet && matchesSource(n.props, env))
+      : undefined;
+  const p = source?.props ?? node.props;
+  const { width, scale } = env.window;
+  const size = /^([\d.]+)(vw|px)$/.exec(String(p.sizes ?? node.props.sizes));
+  const display = size
+    ? Number(size[1]) * (size[2] === "vw" ? width / 100 : 1)
+    : Number((node.props.style as Props)?.width ?? node.props.width) || width;
+  const items = String(p.srcSet ?? "")
+    .split(",")
+    .flatMap((part) => {
+      const m = /^(\S+)(?:\s+([\d.]+)(w|x))?$/.exec(part.trim());
+      return m ? [{ url: m[1]!, density: Number(m[2] ?? 1) / (m[3] === "w" ? display : 1) }] : [];
+    })
+    .sort((a, b) => a.density - b.density);
+  return (items.find((item) => item.density >= scale) ?? items.at(-1))?.url ?? String(node.props.src ?? "");
+}
+
+export function mediaProps(tag: string, p: Props, out: Props) {
+  if (tag === "img") {
+    const fit = String((p.style as Props)?.objectFit);
+    const modes: Record<string, string> = {
+      cover: "cover",
+      contain: "contain",
+      none: "center",
+      "scale-down": "contain",
+      fill: "stretch",
+    };
+    out.resizeMode = Object.hasOwn(modes, fit) ? modes[fit] : "stretch";
+    if (p.alt === "") out.accessibilityHidden = true;
+    delete out.source;
+  }
+  if (tag === "audio" || tag === "video") {
+    Object.assign(out, {
+      source: p.src ?? "",
+      paused: !p.autoPlay,
+      muted: !!p.muted,
+      loop: !!p.loop,
+      controls: !!p.controls,
+      audioOnly: tag === "audio",
+    });
   }
 }

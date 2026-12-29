@@ -18,7 +18,7 @@ import {
 } from "./wire.js";
 
 import { StyleDependency } from "./css.js";
-import { inputKind, invisible, controlProps, syncForms, fieldEvent, semanticProps, sourceLocation, listRows, contentLabel, PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
+import { imageSource, mediaProps, inputKind, invisible, controlProps, syncForms, fieldEvent, semanticProps, sourceLocation, listRows, contentLabel, PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
 export { HTML_ELEMENT_TABLE, type HtmlNativeMapping } from "./html.js";
 
 const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
@@ -115,7 +115,7 @@ export function setNativeEnvironment(next: Partial<NativeEnvironment>): void {
   };
   const flags = (previous.colorScheme !== currentEnv.colorScheme ? StyleDependency.Appearance : 0) |
     (previous.fontScale !== currentEnv.fontScale ? StyleDependency.TextSize : 0);
-  if (flags) {
+  if (flags || previous.window.width!==currentEnv.window.width || previous.window.scale!==currentEnv.window.scale) {
     styleEpoch++;
     for (const container of activeContainers) styleRefresh.get(container)?.(flags);
   }
@@ -205,6 +205,8 @@ export interface NativeNodeInstance {
   value?: string;
   location?: string;
   expanded?: boolean;
+  imageSource?: string;
+  player?: ReturnType<typeof createPlayer>;
   formCount?: number;
   fieldValue?: string;
   fieldChecked?: boolean;
@@ -327,6 +329,7 @@ function extractWireProps(
       out[k] = v;
     }
   }
+  mediaProps(type,props,out);
   controlProps(type,props,out);
   semanticProps(type, props, out);
   return out;
@@ -365,6 +368,7 @@ function tableParent(node: NativeNodeInstance) {
 }
 
 function eventBits(type: string, props: Record<string, unknown>, bits: number, inline: boolean) {
+  if (type==="video" || type==="audio") return bits | WireEventBit.action | WireEventBit.error;
   if (type === "label") return bits | WireEventBit.press;
   if (type === "input" || type === "textarea" || type === "select") {
     const kind = type === "input" ? inputKind(props).kind : undefined;
@@ -427,6 +431,7 @@ function retireSubtree(container: NativeContainer, node: NativeNodeInstance): vo
   const stack: NativeNodeInstance[] = [node];
   while (stack.length > 0) {
     const cur = stack.pop()!;
+    cur.player?.dispose();
     if (cur.column) container.pool.retire(cur.column);
     if (cur.ornament) container.pool.retire(cur.ornament);
     if (cur.fallback) stack.push(cur.fallback);
@@ -542,6 +547,8 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       node.ornament = node.column = undefined;
       node.ornamentText = node.label = node.value = undefined;
       if (node.formCount) container.formsDirty = true;
+      node.player?.dispose();
+      node.imageSource=undefined;
       node.fieldPatch = undefined;
       node.deferred = true;
       node.folded = false;
@@ -651,10 +658,20 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     return ordered;
   }
 
+  function syncImage(container:NativeContainer,node:NativeNodeInstance) {
+    const source=imageSource(node,currentEnv);
+    if(node.imageSource!==source) {
+      node.imageSource=source;
+      ensureBuilder(container).updateProps(node.handle,{source});
+    }
+  }
+
   function syncStructures(container: NativeContainer) {
     const stack = container.rootChildren.slice();
     while (stack.length) {
       const node = stack.pop()!;
+      if (node.tag==="img") syncImage(container,node);
+      node.player?.sync();
       if (node.tag === "select") continue;
       if (node.tag === "table") {
         for (const row of syncTable(container,node)) stack.push(row);
@@ -696,6 +713,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       if (!styleRefresh.has(container)) styleRefresh.set(container, flags => {
         const pending = container.builder !== null;
         refresh(container, flags);
+        for (const n of container.liveBySlot.values()) if (n.tag==="img" && !n.deferred) syncImage(container,n);
         if (!pending) flush(container);
       });
       return { inText: false };
@@ -760,6 +778,8 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         container.formsDirty = true;
       }
       const style = styles.create(inst, props, currentEnv, styleEpoch, fiber);
+      if (type==="img" && props.alt==null) warn(sourceLocation(fiber),"alt","Give img an alt attribute.");
+      if (type==="video" || type==="audio") inst.player=createPlayer(container,inst,flush);
       if (type==="input" && props.type==="file") warn(sourceLocation(fiber),"file","input type=file is unsupported.");
       if (type==="select" && props.multiple) warn(sourceLocation(fiber),"multiple","select multiple is unsupported.");
       if (props.rowSpan != null && (type === "td" || type === "th")) {
@@ -1000,7 +1020,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         b.updateProps(instance.handle, diff);
       }
 
-      if (prevProps.style !== nextProps.style || prevProps.colSpan !== nextProps.colSpan || prevProps.rows !== nextProps.rows) changed.set(instance, fiber);
+      if (prevProps.style !== nextProps.style || prevProps.colSpan !== nextProps.colSpan || prevProps.rows !== nextProps.rows || prevProps.width!==nextProps.width || prevProps.height!==nextProps.height) changed.set(instance, fiber);
 
       // Diff selectable text flag
       if (instance.kind === WireElementKind.Text) {
@@ -1181,7 +1201,7 @@ export function mountNativeApp(
     const htmlClick = eventName === "press" && !!htmlMapping(node.tag, node.props);
     const dismiss = node.tag === "dialog" && (eventName === "dismiss" || eventName === "cancel");
     const field = ["input","textarea","select"].includes(node.tag) && ["change","focus","blur","submit"].includes(eventName);
-    if (node.deferred || (!handler && !htmlClick && !dismiss && !field)) return false;
+    if (node.deferred || (!handler && !htmlClick && !dismiss && !field && !node.player)) return false;
     let payload: Record<string, unknown> = {};
     try {
       const parsed: unknown = JSON.parse(payloadJSON);
@@ -1190,7 +1210,9 @@ export function mountNativeApp(
       payload = {};
     }
     const run = (): void => {
-      if (dismiss) {
+      if (node.player && (eventName==="action" || eventName==="error")) {
+        node.player.receive(eventName==="error"?"error":String(payload.event),payload);
+      } else if (dismiss) {
         let prevented = false;
         const event = { currentTarget: node.props, preventDefault() { prevented = true; } };
         if (typeof node.props.onCancel === "function") node.props.onCancel(event);
@@ -1248,5 +1270,104 @@ export function mountNativeApp(
       styleRefresh.delete(container);
     },
     dispatchEvent,
+  };
+}
+
+// A player owns its poster or audio controls. They have no React children to reconcile.
+function createPlayer(container:NativeContainer,n:NativeNodeInstance,flush:(c:NativeContainer)=>void) {
+  let paused=!n.props.autoPlay, ended=false, time=0, duration=0, first=false;
+  let previous=n.props;
+  const parts:WireHandle[]=[];
+  function clear(remove:boolean) {
+    for(const h of parts) {
+      if(remove) ensureBuilder(container).remove(h,true);
+      container.liveBySlot.delete(h.slot);
+      container.pool.retire(h);
+    }
+    parts.length=0;
+  }
+  function part(kind:WireElementKindValue,props:Record<string,unknown>,style:WeltStyleObject) {
+    const b=ensureBuilder(container), h=container.pool.alloc();
+    parts.push(h);
+    b.create(h,kind,props);
+    b.setStyle(h,compileStyleObject(style));
+    b.insert(h,n.handle,WIRE_INDEX_APPEND);
+    return h;
+  }
+  function draw(seek=false) {
+    const b=ensureBuilder(container);
+    b.updateProps(n.handle,{paused,currentTime:time,...(seek?{seekTo:time}:{}),accessibilityValue:(paused?"paused ":"playing ")+time});
+    if(n.tag==="video") {
+      if(first || !n.props.poster) clear(true);
+      else if(!parts.length) part(WireElementKind.Image,{source:n.props.poster,resizeMode:"contain",accessibilityHidden:true},
+        {position:"absolute",top:0,left:0,width:"100%",height:"100%"});
+      return;
+    }
+    if(!n.props.controls) return clear(true);
+    if(!parts.length) {
+      const handle=part(WireElementKind.Button,{}, {height:44,width:76});
+      b.registerEvents(handle,WireEventBit.press);
+      container.liveBySlot.set(handle.slot,{handle,kind:WireElementKind.Button,tag:"welt-button",props:{},parent:n,
+        children:[],handlers:new Map([["press",()=>playback(!paused)]]),eventMask:WireEventBit.press,text:"",attached:true});
+      part(WireElementKind.ProgressView,{}, {flexGrow:1});
+      part(WireElementKind.Text,{}, {width:64,textAlign:"right"});
+    }
+    b.updateProps(parts[0]!,{title:paused?"Play":"Pause"});
+    b.updateProps(parts[1]!,{value:time,total:duration||1});
+    b.setText(parts[2]!,Math.floor(time/60)+":"+String(Math.floor(time%60)).padStart(2,"0"),false);
+  }
+  function emit(name:string,data:Record<string,unknown>={}) {
+    const fn=n.props[name];
+    if(typeof fn==="function") fn({...data,target:n,currentTarget:n});
+  }
+  function active() {return !n.deferred && container.liveBySlot.get(n.handle.slot)===n;}
+  function playback(stop:boolean) {
+    if(!active() || paused===stop) return;
+    paused=stop;
+    if(!stop) ended=false;
+    draw();
+    flush(container);
+    emit(stop?"onPause":"onPlay");
+  }
+  Object.defineProperties(n,{
+    play:{value:()=>playback(false)}, pause:{value:()=>playback(true)},
+    currentTime:{get:()=>time,set:(v:number)=>{
+      if(!active() || !Number.isFinite(v)) return;
+      time=Math.max(0,Math.min(v,duration||Infinity));
+      ended=false;
+      draw(true);flush(container);
+    }},
+    duration:{get:()=>duration},paused:{get:()=>paused},ended:{get:()=>ended},
+  });
+  let initialized=false;
+  return {
+    sync() {
+      if(initialized && previous===n.props) return;
+      if(!initialized || previous.src!==n.props.src) {
+        time=duration=0; first=ended=false;paused=!n.props.autoPlay;
+      }
+      if(previous.autoPlay!==n.props.autoPlay) paused=!n.props.autoPlay;
+      if(previous.poster!==n.props.poster || previous.src!==n.props.src) clear(true);
+      previous=n.props;
+      initialized=true;
+      draw();
+    },
+    receive(event:string,data:Record<string,unknown>) {
+      switch(event) {
+        case "play": return playback(false);
+        case "pause": return playback(true);
+        case "firstFrame": first=true;break;
+        case "loadedmetadata": duration=Number(data.duration);emit("onLoadedMetadata",data);break;
+        case "timeupdate": time=Number(data.currentTime);emit("onTimeUpdate",data);break;
+        case "ended":
+          if(n.props.loop) time=0;
+          else {ended=paused=true;emit("onEnded",data);}
+          break;
+        case "error": emit("onError",data);return;
+        default:return;
+      }
+      if(active()) draw();
+    },
+    dispose(){paused=true;initialized=false;clear(false);}
   };
 }

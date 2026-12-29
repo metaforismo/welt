@@ -37,7 +37,7 @@ import { Toolbar, type ToolbarItem } from "./elements.js";
 export { useRouter };
 
 interface PageModule {
-  default: ComponentType<{ error?: unknown }>;
+  default: ComponentType<{ error?: unknown; retry?: () => void; address?: string }>;
   meta?: readonly { title?: string }[] | ((context: { data: unknown }) => readonly { title?: string }[]);
 }
 interface AppProps {
@@ -55,7 +55,22 @@ const Location = createContext<RouteEntry | null>(null);
 type Report = (source: string, title?: string, priority?: number) => void;
 const Heading = createContext<Report>(() => {});
 const FirstHeading = createContext<string | undefined>(undefined);
-const Busy = createContext(false);
+const Busy = createContext<RouteEntry | undefined>(undefined);
+function request(app: AppProps, route: RouteNode, entry: RouteEntry) {
+  return Promise.all([
+    app.modules[route.id]!(),
+    Promise.resolve().then(() =>
+      route.kind === "not-found" ? undefined : app.loadData?.(route, entry.params, entry.search),
+    ),
+  ]);
+}
+const Requests = createContext<{
+  active: string;
+  pending: (f: (old?: RouteEntry) => RouteEntry | undefined) => void;
+  chain: Map<string, string[]>;
+  loads: Map<string, ReturnType<typeof request>>;
+  app: AppProps;
+}>(null!);
 
 export function useParams() {
   return useContext(Location)?.params ?? {};
@@ -73,13 +88,20 @@ export function useActionData() {
   return undefined;
 }
 export function useNavigation() {
-  return { state: useContext(Busy) ? "loading" : "idle" };
+  const location = useContext(Busy);
+  return { state: location ? "loading" : "idle", location };
 }
 export function Form(props: React.ComponentProps<"form">) {
   return <form {...props} />;
 }
-export function Link({ href, sheet, ...props }: React.ComponentProps<"a"> & { sheet?: boolean }) {
+export function Link({
+  href,
+  sheet,
+  prefetch,
+  ...props
+}: React.ComponentProps<"a"> & { sheet?: boolean; prefetch?: boolean }) {
   const router = useRouter();
+  const requests = useContext(Requests);
   return (
     <a
       {...props}
@@ -88,7 +110,16 @@ export function Link({ href, sheet, ...props }: React.ComponentProps<"a"> & { sh
         props.onClick?.(event);
         if (!event.defaultPrevented && href?.startsWith("/")) {
           event.preventDefault();
-          router.navigate(href, sheet ? { presentation: "sheet" } : undefined);
+          const options = {
+            presentation: sheet ? ("sheet" as const) : undefined,
+            preload: prefetch
+              ? (entry: RouteEntry & { routeId?: string }) => {
+                  const route = requests.app.tree.byId[entry.routeId!];
+                  if (route) requests.loads.set(entry.key, request(requests.app, route, entry));
+                }
+              : undefined,
+          };
+          router.navigate(href, options);
         }
       }}
     />
@@ -152,15 +183,13 @@ export function phoneElement(type: React.ElementType, props: { children?: ReactN
   return (Array.isArray(props.children) ? jsxs : jsx)(type, props, key);
 }
 
-class Boundary extends Component<{ children: ReactNode; fallback?: PageModule }, { error?: Error }> {
+class Boundary extends Component<{ children: ReactNode; fail: (error: Error) => ReactNode }, { error?: Error }> {
   override state: { error?: Error } = {};
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
   override render() {
-    if (!this.state.error) return this.props.children;
-    const ErrorPage = this.props.fallback?.default;
-    return ErrorPage ? <ErrorPage error={this.state.error} /> : <p>{this.state.error.message}</p>;
+    return this.state.error ? this.props.fail(this.state.error) : this.props.children;
   }
 }
 
@@ -175,44 +204,113 @@ function RouteView({
   entry: RouteEntry;
   report?: Report;
 }) {
-  const [result, setResult] = useState<{ page?: PageModule; data?: unknown; error?: Error }>({});
+  type Result = { page?: PageModule; data?: unknown; error?: Error };
+  const [result, setResult] = useState<Result>({});
+  const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState<PageModule>();
   const [fallback, setFallback] = useState<PageModule>();
+  const router = useRouter();
+  const { active, pending, chain, loads } = useContext(Requests);
+  const key = entry.key;
   useEffect(() => {
     let live = true;
-    const load = app.modules[route.id]!;
-    if (route.loadingBoundary)
-      app.modules[route.loadingBoundary]?.().then((m) => {
-        if (live) setLoading(m);
-      });
-    if (route.errorBoundary)
-      app.modules[route.errorBoundary]?.().then((m) => {
-        if (live) setFallback(m);
-      });
-    Promise.all([load(), Promise.resolve().then(() => app.loadData?.(route, entry.params, entry.search))])
-      .then(([page, data]) => {
-        if (!live) return;
-        const meta = typeof page.meta === "function" ? page.meta({ data }) : page.meta;
-        const title = meta?.find((tag) => tag.title)?.title;
-        if (title) report?.("meta", title, 3);
-        setResult({ page, data });
-      })
-      .catch((error) => {
-        if (live) setResult({ error });
-      });
+    app.modules[route.errorBoundary ?? "+error"]?.().then((m) => {
+      if (live) setFallback(m);
+    });
     return () => {
       live = false;
-      report?.("meta");
     };
-  }, [route, app.modules, app.loadData, entry.key, report]);
+  }, [route, app.modules]);
+  const waiting = (!report || active === key) && !result.page && !result.error;
+  useEffect(() => {
+    if (!waiting) return;
+    let live = true,
+      until = 0;
+    if (report) pending(() => entry);
+    const timer = setTimeout(async () => {
+      const mod = await app.modules[route.loadingBoundary!]?.();
+      if (live && mod) {
+        until = Date.now() + 300;
+        setLoading(mod);
+      }
+    }, 150);
+    const done = (value: Result) => {
+      clearTimeout(timer);
+      const finish = () => {
+        if (live) setResult(value);
+      };
+      if (until > Date.now()) setTimeout(finish, until - Date.now());
+      else finish();
+    };
+    async function run() {
+      try {
+        const load = (report && loads.get(key)) || request(app, route, entry);
+        if (report) loads.delete(key);
+        const [page, data] = await load;
+        if (!live) return;
+        const meta = typeof page.meta === "function" ? page.meta({ data }) : page.meta;
+        const title = meta?.find((t) => t.title)?.title;
+        if (title) report?.("meta", title, 3);
+        done({ page, data });
+      } catch (reason) {
+        if (!live) return;
+        const error = reason as Error & { to: string; [k: symbol]: boolean };
+        if (error?.[Symbol.for("welt.notFound")]) {
+          const missing = app.modules[route.notFoundBoundary ?? "+not-found"];
+          if (missing) return done({ page: await missing() });
+        }
+        if (error?.[Symbol.for("welt.redirect")]) {
+          const path = [...(chain.get(key) ?? [entry.pathname]), error.to];
+          if (path.length <= 6 && /^\/(?!\/)/.test(error.to) && !/[\\\r\n\0]/.test(error.to)) {
+            router.replace(error.to);
+            const state = router.getState();
+            chain.set((state.tabs[state.activeTab]?.stack ?? state.stack).at(-1)!.key, path);
+            return;
+          }
+          done({ error: new Error(path.join(" -> ")) });
+          return;
+        }
+        done({ error: error instanceof Error ? error : new Error(String(error)) });
+      }
+    }
+    void run();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      if (report) pending((old) => (old?.key === key ? undefined : old));
+    };
+  }, [waiting, attempt, key, route, app.modules, app.loadData]);
+  useEffect(
+    () => () => {
+      report?.("meta");
+      chain.delete(key);
+    },
+    [key, report],
+  );
+  function fail(error: Error) {
+    const retry = () => {
+      setLoading(undefined);
+      setResult({});
+      setAttempt(attempt + 1);
+    };
+    const ErrorPage = fallback?.default;
+    if (ErrorPage) return <ErrorPage error={error} retry={retry} />;
+    return (
+      <>
+        <p>
+          {process.env.NODE_ENV === "production"
+            ? "This screen could not be opened."
+            : error.message + " " + route.file + ":" + (error.stack?.match(/:(\d+):\d+/)?.[1] ?? 1)}
+        </p>
+        <button onClick={retry}>Try again</button>
+      </>
+    );
+  }
   const Page = result.page?.default ?? loading?.default;
-  const ErrorPage = fallback?.default;
-  if (result.error) return ErrorPage ? <ErrorPage error={result.error} /> : <p>{result.error.message}</p>;
+  if (result.error) return fail(result.error);
   return (
-    <Boundary fallback={fallback}>
-      <Data.Provider value={result.data}>
-        <Busy.Provider value={!result.page}>{Page ? <Page /> : null}</Busy.Provider>
-      </Data.Provider>
+    <Boundary key={attempt} fail={fail}>
+      <Data.Provider value={result.data}>{Page ? <Page address={entry.pathname} /> : null}</Data.Provider>
     </Boundary>
   );
 }
@@ -461,14 +559,26 @@ export function PhoneApp(app: AppProps) {
   const entry = useMemo(() => initial.getState().stack[0]!, [initial]);
   const active = state.sheets.at(-1) ?? (state.tabs[state.activeTab]?.stack ?? state.stack).at(-1)!;
   const navigation = (frame: Frame) => <Navigation initial={initial} app={app} frame={frame} layout={root?.id} />;
-  if (!root) return navigation({});
+  const [location, pending] = useState<RouteEntry>();
+  const [cache] = useState(() => ({
+    chain: new Map<string, string[]>(),
+    loads: new Map<string, ReturnType<typeof request>>(),
+  }));
   return (
-    <RouterProvider store={router}>
-      <Location.Provider value={active}>
-        <OutletContext.Provider value={navigation}>
-          <RouteView app={app} route={root} entry={entry} />
-        </OutletContext.Provider>
-      </Location.Provider>
-    </RouterProvider>
+    <Requests.Provider value={{ ...cache, app, active: active.key, pending }}>
+      <Busy.Provider value={location}>
+        {!root ? (
+          navigation({})
+        ) : (
+          <RouterProvider store={router}>
+            <Location.Provider value={active}>
+              <OutletContext.Provider value={navigation}>
+                <RouteView app={app} route={root} entry={entry} />
+              </OutletContext.Provider>
+            </Location.Provider>
+          </RouterProvider>
+        )}
+      </Busy.Provider>
+    </Requests.Provider>
   );
 }

@@ -80,10 +80,11 @@ export function createPhoneRouter(
     sheets: sheet ? [target] : [],
   });
 
-  function visit(to: string, opts?: NavigateOptions, replace = false) {
+  function visit(to: string, opts?: NavigateOptions & { preload?: (entry: RouteEntry) => void }, replace = false) {
     if (!local(to)) return;
     const next = entry(to, opts);
     if (next.presentation === "sheet" || next.presentation === "fullScreen") {
+      opts?.preload?.(next);
       router.openSheet(next);
       return;
     }
@@ -100,6 +101,7 @@ export function createPhoneRouter(
         : replace || next.presentation === "replace"
           ? [...previous.slice(0, -1), next]
           : [...previous, next];
+    if (stack.at(-1) === next) opts?.preload?.(next);
     router.setRootMode(
       state.kind === "tabs"
         ? {

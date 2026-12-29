@@ -209,3 +209,187 @@ test("nested bars wire and native folder exemption", async (t) => {
     '[{"id":"_layout:s1","title":"Settings","icon":"gearshape","disabled":true,"side":"trailing"}]',
   );
 });
+import { redirect, notFound } from "../../packages/welt/dist/server/responses.js";
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+test("waiting: delayed loading, minimum display, previous screen and one prefetch", async (t) => {
+  let finish,
+    calls = 0;
+  const { s, wait, labels, app } = await mount(
+    t,
+    {
+      index:
+        'import {useNavigation,Link} from "welt";export default function Page(){globalThis.lastNav=useNavigation();return <Link prefetch href="/slow">Go</Link>}',
+      slow: "export default ()=> <p>Done</p>",
+      "+loading": "export default ()=> <p>Wait</p>",
+    },
+    (r) => {
+      if (r.id === "slow") {
+        calls++;
+        return new Promise((f) => (finish = f));
+      }
+    },
+  );
+  t.after(() => delete globalThis.lastNav);
+  await wait(() => labels().includes("Go"));
+  const load = app.modules.slow;
+  let imports = 0;
+  app.modules.slow = () => {
+    imports++;
+    return load();
+  };
+  s.tap("Go");
+  assert.equal(imports, 1);
+  await pause(60);
+  assert.ok(!labels().includes("Wait"));
+  assert.equal(globalThis.lastNav.location.pathname, "/slow");
+  assert.equal(globalThis.lastNav.state, "loading");
+  await wait(() => labels().includes("Wait"));
+  finish();
+  await pause(180);
+  assert.ok(labels().includes("Wait"));
+  await wait(() => labels().includes("Done"));
+  assert.equal(calls, 1);
+  assert.equal(imports, 1);
+});
+test("waiting: error retry reloads data and module", async (t) => {
+  let count = 0;
+  const { app, s, labels, wait } = await mount(
+    t,
+    {
+      index: "export default ()=> <p>Recovered</p>",
+      "+error": "export default ({error,retry})=> <button onClick={retry}>{error.message}</button>",
+    },
+    () => {
+      if (!count++) throw Error("Retry me");
+    },
+  );
+  await wait(() => labels().includes("Retry me"));
+  const load = app.modules.index;
+  let imports = 0;
+  app.modules.index = () => {
+    imports++;
+    return load();
+  };
+  s.tap("Retry me");
+  await wait(() => labels().includes("Recovered"));
+  assert.equal(imports, 1);
+  assert.equal(count, 2);
+});
+test("waiting: root layout error has file and line", async (t) => {
+  const { wait, labels } = await mount(t, {
+    _layout: 'export default function Layout(){throw Error("root fault")}',
+    index: "export default ()=>null",
+  });
+  await wait(() => labels().some((l) => /root fault.*_layout.tsx:\d+/s.test(l)));
+});
+test("waiting: stale promise cannot redirect after leaving", async (t) => {
+  let fail, finish;
+  const { router, wait, labels } = await mount(
+    t,
+    {
+      index: "export default ()=> <p>Home</p>",
+      slow: "export default ()=>null",
+      fast: "export default ()=> <p>Fast</p>",
+    },
+    (r) =>
+      r.id === "slow"
+        ? new Promise((_, f) => (fail = f))
+        : r.id === "fast"
+          ? new Promise((f) => (finish = f))
+          : null,
+  );
+  await wait(() => labels().includes("Home"));
+  router().navigate("/slow");
+  await wait(() => fail);
+  router().navigate("/fast");
+  await wait(() => finish);
+  finish();
+  await wait(() => labels().includes("Fast"));
+  fail(redirect("/"));
+  await pause(25);
+  assert.ok(labels().includes("Fast"));
+});
+test("waiting: missing address and bounded redirects", async (t) => {
+  const { router, wait, labels } = await mount(
+    t,
+    {
+      index: "export default ()=> <p>Start</p>",
+      "[id]": "export default ()=> <p>Reached</p>",
+      "+not-found": "export default ({address})=> <p>Missing {address}</p>",
+      "+error": "export default ({error})=> <p>{error.message}</p>",
+    },
+    (r) => {
+      if (r.kind === "not-found") return;
+    },
+    "/",
+  );
+  await wait(() => labels().includes("Start"));
+  router().navigate("/no/page");
+  await wait(() => labels().includes("Missing /no/page"));
+});
+test("waiting: sentinels, replace, external rejection and loop", async (t) => {
+  const { router, wait, labels } = await mount(
+    t,
+    {
+      index: "export default ()=> <p>Start</p>",
+      "[id]": "export default ()=> <p>Reached</p>",
+      "+not-found": "export default ({address})=> <p>Missing {address}</p>",
+      "+error": "export default ({error})=> <p>{error.message}</p>",
+    },
+    (r, { id }) => {
+      if (id === "gone") throw notFound();
+      if (id === "from") throw redirect("/to");
+      if (id === "out") throw redirect("https://example.org");
+      if (id?.startsWith("loop")) throw redirect("/loop" + (+id.slice(4) + 1));
+    },
+  );
+  await wait(() => labels().includes("Start"));
+  const r = router();
+  r.navigate("/gone");
+  await wait(() => labels().includes("Missing /gone"));
+  r.navigate("/from");
+  await wait(() => labels().includes("Reached"));
+  assert.deepEqual(
+    r.getState().stack.map((e) => e.pathname),
+    ["/", "/gone", "/to"],
+  );
+  r.navigate("/out");
+  await wait(() => labels().some((l) => l.includes("https://example.org")));
+  r.navigate("/loop0");
+  await wait(() => labels().some((l) => l.includes("/loop0") && l.includes("/loop6")));
+  assert.equal(r.getState().stack.at(-1).pathname, "/loop5");
+});
+test("waiting: nested layout mounts once per screen", async (t) => {
+  globalThis.mounts = 0;
+  t.after(() => delete globalThis.mounts);
+  const { router, wait, labels } = await mount(
+    t,
+    {
+      "items/_layout":
+        'import {Slot} from "welt";import {useState} from "react";export default function Layout(){const [n]=useState(()=>++globalThis.mounts);return <div><p>Instance {n}</p><Slot/></div>}',
+      "items/[id]": "export default ()=> <p>Body</p>",
+    },
+    undefined,
+    "/items/1",
+  );
+  await wait(() => labels().includes("Instance 1"));
+  router().navigate("/items/2");
+  await wait(() => labels().includes("Instance 2"));
+  router().back();
+  await wait(() => labels().includes("Instance 1"));
+  assert.equal(globalThis.mounts, 2);
+});
+test("waiting: production hides raw errors", async (t) => {
+  const old = process.env.NODE_ENV;
+  t.after(() => {
+    if (old === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = old;
+  });
+  process.env.NODE_ENV = "production";
+  const { labels, wait } = await mount(t, { index: "export default ()=>null" }, () => {
+    throw Error("private");
+  });
+  await wait(() => labels().includes("Try again"));
+  assert.ok(labels().includes("This screen could not be opened."));
+  assert.ok(!labels().includes("private"));
+});

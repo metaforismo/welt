@@ -70,3 +70,7 @@ These rules apply to siblings of Tabs, Slot, Outlet and Stack in a shared layout
 | Other siblings | Before or after the page, in source order. |
 | `data-phone="content"` or `data-phone="hidden"` | Keep the element in the page or omit it, respectively. |
 | `_layout.native.tsx` | Draw the layout as written. |
+
+Each screen mounts its own copy of a nested layout.
+Put state shared by several screens in the root layout or above it.
+Returning to a screen restores its own layout state.

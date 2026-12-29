@@ -28,6 +28,8 @@ export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFil
   const node = options.target === "node";
   const mode = options.minify ? "production" : "development";
 
+  // Vite sets NODE_ENV to production when unset, even for a development build.
+  const env = process.env.NODE_ENV;
   await build({
     configFile: false,
     envFile: false,
@@ -38,7 +40,7 @@ export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFil
     plugins: [createSwiftVitePlugin(), plugin?.phoneAppPlugin(options.app!, node)],
     // One React, also when the entry lies outside the project that has it.
     resolve: { dedupe: ["react", "react-reconciler", "scheduler"] },
-    define: node ? {} : { "process.env.NODE_ENV": JSON.stringify(mode) },
+    define: { "process.env.NODE_ENV": JSON.stringify(node ? env ?? mode : mode) },
     ...(node ? { ssr: { noExternal: true as const, target: "node" as const } } : {}),
     build: {
       outDir: dirname(outFile),
@@ -56,6 +58,8 @@ export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFil
           : { codeSplitting: false },
       },
     },
+  }).finally(() => {
+    if (env === undefined) delete process.env.NODE_ENV;
   });
   return { outFile, bytes: statSync(outFile).size };
 }

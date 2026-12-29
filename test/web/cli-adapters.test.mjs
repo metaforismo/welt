@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -175,7 +175,7 @@ export default function Home() {
 
     // Also verify bun executable can import and run the emitted Bun adapter!
     const bunBin = process.env.BUN_BIN ?? "bun";
-    if (existsSync(bunBin)) {
+    if (spawnSync(bunBin, ["--version"]).status === 0) {
       const out = execFileSync(
         bunBin,
         [

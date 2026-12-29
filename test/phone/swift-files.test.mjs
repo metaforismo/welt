@@ -109,7 +109,9 @@ test("Swift file analyzer types SwiftUI & UIKit props, events, children, and emi
   assert.match(transformed.code, /invokeNativeFunction\("lib\/crypto\.native\.ts#deriveDigest"/);
 });
 
-test("import Card from './Card.swift' runs through our simulator's SwiftUI engine with props, children, events, and 'use native' errors keeping file & line", async () => {
+// The SwiftUI engine is a separate project. Without its WebAssembly file this test has nothing to run on.
+const simulatorWasm = process.env.WELT_SIMULATOR_WASM ?? "";
+test("import Card from './Card.swift' runs through our simulator's SwiftUI engine with props, children, events, and 'use native' errors keeping file & line", { skip: simulatorWasm ? false : "set WELT_SIMULATOR_WASM to the engine's file" }, async () => {
   const distDir = resolve(__dirname, "dist");
   mkdirSync(distDir, { recursive: true });
   const cardPath = resolve(distDir, "Card.swift");
@@ -243,13 +245,9 @@ export async function runSwiftSimTest(layoutWasmPath, lapstoneWasmPath) {
 
   bundleNodeRunner(runnerSrc, runnerOut);
   const { runSwiftSimTest } = await import(runnerOut);
-  const lapstoneWasm =
-    process.env.WELT_SIMULATOR_WASM ??
-    "";
-
   const res = await runSwiftSimTest(
     resolve(repoRoot, "crates/layout/dist/welt_layout.wasm"),
-    lapstoneWasm,
+    simulatorWasm,
   );
 
   // Also verify createSwiftEsbuildPlugin handles literal `import Card from "./Card.swift"`
@@ -265,7 +263,7 @@ export async function runSwiftSimTest(layoutWasmPath, lapstoneWasmPath) {
   assert.ok(resolvedStub && resolvedStub.contents.includes("export default function Card(props)"));
   assert.equal(resolvedStub.loader, "js");
 
-  assert.equal(res.usedWasmSwiftEngine, true, "Expected real Lapstone WASM SwiftUI engine to execute Card.swift");
+  assert.equal(res.usedWasmSwiftEngine, true, "Expected the SwiftUI engine to execute Card.swift");
   assert.equal(res.digest, "sha256:welt:12");
   assert.deepEqual(res.caughtErr, {
     message: "bad key length",

@@ -9,10 +9,13 @@ Welt builds a React 19 and Vite 8 project as a website and a phone app with zero
 
 ## Create a project
 
+Welt is not on npm yet. Build it from its repository, then point a new project at it:
+
 ```sh
-npx create-welt my-app --template blank
-cd my-app
-npm install
+git clone https://github.com/metaforismo/welt
+cd welt && npm install && npm run build
+node packages/create-welt/dist/bin.js ../my-app --template blank
+cd ../my-app && npm install ../welt/packages/welt
 npm run dev
 ```
 

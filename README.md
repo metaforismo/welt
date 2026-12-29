@@ -1,20 +1,33 @@
 # Welt
 
-One React 19 + Vite 8 project that builds a website and a phone app.
+One React project that builds a website and a phone app. Routes, data, forms, sessions, tests and deploys come with it. React 19 and Vite 8 are the only peers, and there are no other run-time dependencies.
 
-## Packages
+A welt is the strip that holds the parts of a shoe together. [Cordwain](https://github.com/metaforismo/cordwain) is the leather: styles and components for the same two targets. Each works without the other.
 
-- `packages/welt` — router core, web runtime, Vite 8 environments plugin, CLI (`welt`), testing harness (`welt/test`), and deploy adapters (`static`, `node`, `bun`, `deno`, `vercel`, `cloudflare`, `docker`). Peers: `react` 19, `react-dom` 19, `vite` 8. Zero other runtime dependencies.
-- `packages/create-welt` — project scaffolder with `blank` and `tabs` templates.
-- `examples/shop` — full 18-feature reference shop (file DB, static `[slug]` with revalidation, URL search, no-JS & optimistic cart, signed cookie sessions, middleware guard, scoped error boundary, `defer` streaming, image upload, schema-validated API, OG PNG share images, sitemap, two languages in path, zero-JS page, flash-free dark mode).
-- `packages/protocol`, `crates/`, `hosts/` — native phone commit protocol, layout engine, and host runtime.
+> Version 0.1, before its first release on npm. Until then, build it from this repository as shown below.
 
-## Quick start
+## Start
 
 ```sh
-npx create-welt my-app --template blank
-cd my-app && npm install && npm run dev
+git clone https://github.com/metaforismo/welt
+cd welt && npm install && npm run build
+node packages/create-welt/dist/bin.js ../my-app --template tabs
+cd ../my-app && npm install ../welt/packages/welt
+npm run dev
 ```
+
+Templates: `blank`, `tabs`, and `full` with sign-in, a SQLite list, an item page, settings, an API and tests.
+
+## What is in the box
+
+- **The web**: file routes or a `routes.ts`, loaders and actions, forms that work without JavaScript, streaming, static pages with 0 bytes of JavaScript, caching by tag, signed sessions, share images, and adapters for static hosts, Node, Bun, Deno, Vercel, Cloudflare and Docker.
+- **The phone**: the same routes on UIKit through a binary commit protocol and a layout engine in Rust. Swift files can be imported as components. See [the phone guide](docs/phone.md).
+- **Tests**: `welt test` drives a browser or the phone simulator with the same steps, and a failure prints what was on the screen, the closest label and the line of the test.
+- **Checks**: `welt verify` opens every route in nine profiles and reports cut text, overlaps, missing names, contrast, layout shift and errors, each with its file, line and fix.
+- **Local data**: `welt/data` is SQLite on the server and IndexedDB in the browser, with live queries and offline sync.
+- **Agents**: `welt describe` tells a page in under 400 tokens, and `welt mcp` serves nine tools in about 760.
+
+## Routes in short
 
 Route files live in `app/` (or programmatic `routes.ts`, never both):
 
@@ -40,7 +53,7 @@ npm run test:web:browser
 npm run test:shop
 ```
 
-CLI commands (all support `--json` and stable codes):
+Every command takes `--json` and reports stable codes:
 
 ```sh
 welt create my-app --template tabs
@@ -52,7 +65,7 @@ welt check --json
 welt test --json
 ```
 
-## Measured Web Numbers
+## Measured
 
 Measured on Apple M3 (darwin arm64), Node v25.8.2, 2026-12-29, load average `10.62 14.72 20.52` (`uptime`):
 

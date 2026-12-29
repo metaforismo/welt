@@ -17,7 +17,7 @@ import {
   type WireHandle,
 } from "./wire.js";
 
-import { htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
+import { phoneStyle, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
 export { HTML_ELEMENT_TABLE, type HtmlNativeMapping } from "./html.js";
 
 const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
@@ -461,7 +461,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const b = ensureBuilder(container);
       b.create(handle, kind, wireProps);
       if (mergedStyle) {
-        const recs = compileStyleObject(mergedStyle);
+        const recs = compileStyleObject(phoneStyle(mergedStyle, currentEnv, reported, fiber));
         if (recs.length > 0) b.setStyle(handle, recs);
       }
       if (type === "br") {
@@ -628,7 +628,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       retireSubtree(container, child);
     },
 
-    commitUpdate(instance, type, prevProps, nextProps) {
+    commitUpdate(instance, type, prevProps, nextProps, fiber?: HostFiber) {
       const container = findContainerFor(instance);
       if (!container) return;
       const b = ensureBuilder(container);
@@ -679,7 +679,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const prevStyle = mergeStyle(defaultStyle, prevProps["style"]);
       const nextStyle = mergeStyle(defaultStyle, nextProps["style"]);
       if (JSON.stringify(prevStyle) !== JSON.stringify(nextStyle)) {
-        b.setStyle(instance.handle, compileStyleObject(nextStyle));
+        b.setStyle(instance.handle, compileStyleObject(phoneStyle(nextStyle, currentEnv, reported, fiber, instance)));
       }
 
       // Diff selectable text flag

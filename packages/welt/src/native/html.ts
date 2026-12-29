@@ -1,7 +1,8 @@
 import { linking } from "../device/linking.js";
 import { RouterProvider, type RouterStore } from "./navigation.js";
 import { WireElementKind, type WeltStyleObject, type WireElementKindValue } from "./wire.js";
-import type { NativeNodeInstance } from "./renderer.js";
+import { cssToNative } from "./css.js";
+import type { NativeEnvironment, NativeNodeInstance } from "./renderer.js";
 
 export interface HtmlNativeMapping {
   readonly htmlTag: string;
@@ -69,7 +70,7 @@ export interface HostFiber {
   readonly _debugStack?: Error;
   readonly return?: HostFiber;
   readonly type?: unknown;
-  readonly pendingProps?: { store?: RouterStore };
+  readonly pendingProps?: { store?: RouterStore; style?: WeltStyleObject };
 }
 
 function holdsBlock(children: unknown): boolean {
@@ -92,9 +93,7 @@ const fixes: Record<string, string> = { svg: "<Icon>", canvas: "<Canvas>", ifram
   object: "<WebView>", embed: "<WebView>", script: "a module", style: "the style prop" };
 
 export function reportUnsupported(tag: string, fiber: HostFiber | undefined, dev: boolean, seen: Set<string>) {
-  const location = fiber?._debugStack?.stack?.split("\n").find(line =>
-    !line.includes("node_modules/") && /\.[cm]?[jt]sx?:\d+:\d+/.test(line)
-  )?.match(/([^/\\\s()]+\.[cm]?[jt]sx?:\d+):\d+/)?.[1] ?? "unknown:0";
+  const location = sourceLocation(fiber);
   const key = dev ? location + tag : tag;
   if (seen.has(key)) return;
   seen.add(key);
@@ -151,4 +150,55 @@ export function click(node: NativeNodeInstance, payload: Props): boolean {
   const link = path.find(item => item.tag === "a");
   if (link && !event.defaultPrevented) follow(link);
   return true;
+}
+
+
+function sourceLocation(fiber?: HostFiber): string {
+  return fiber?._debugStack?.stack?.split("\n").find(line =>
+    !line.includes("node_modules/") && /\.[cm]?[jt]sx?:\d+:\d+/.test(line)
+  )?.match(/([^/\\\s()]+\.[cm]?[jt]sx?:\d+):\d+/)?.[1] ?? "unknown:0";
+}
+
+export function phoneStyle(style: WeltStyleObject | null, env: NativeEnvironment, reported: Set<string>,
+  fiber: HostFiber | undefined, instance?: NativeNodeInstance): WeltStyleObject {
+  if (!style) return {};
+  const parents: [string, unknown][] = [];
+  if (instance) {
+    for (let p = instance.parent; p; p = p.parent) parents.push([p.tag, p.props.style]);
+  } else {
+    // At creation React has built the child before its native parent.
+    for (let p = fiber?.return; p; p = p.return) {
+      if (typeof p.type === "string") parents.push([p.type, p.pendingProps?.style]);
+    }
+  }
+  const context = {
+    dark: env.colorScheme === "dark", rootFontSize: 17 * (env.fontScale || 1), fontSize: 17,
+    color: "label" as string | number, width: undefined as number | undefined, height: undefined as number | undefined,
+    onUnknown(_name: string) {},
+  };
+  for (const [tag, raw] of parents.reverse()) {
+    const inherited: WeltStyleObject = { ...htmlMapping(tag,{})?.defaultStyle };
+    for (const item of [raw].flat(4)) {
+      if (item && typeof item === "object") Object.assign(inherited, item);
+    }
+    const values = cssToNative({ fontSize: inherited.fontSize, color: inherited.color,
+      width: inherited.width, height: inherited.height },context);
+    if (typeof values.fontSize === "number") context.fontSize = values.fontSize;
+    if (values.color != null) context.color = values.color;
+    for (const key of ["width","height"] as const) {
+      const size = values[key];
+      const base = context[key];
+      context[key] = typeof size === "number" ? size :
+        typeof size === "string" && size.endsWith("%") && base !== undefined ? base * parseFloat(size) / 100 : undefined;
+    }
+  }
+  context.onUnknown = name => {
+    if (!env.isDev) return;
+    const location = sourceLocation(fiber);
+    const key = "css:" + location.split(":")[0] + ":" + name;
+    if (reported.has(key)) return;
+    reported.add(key);
+    console.warn(`WELT_UNSUPPORTED_CSS ${location} Cannot draw ${name}. Use a supported phone style.`);
+  };
+  return cssToNative(style,context);
 }

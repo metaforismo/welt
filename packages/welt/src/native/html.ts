@@ -703,11 +703,16 @@ export function fieldEvent(n: Node, name: string, data: Props, roots: Node[], se
   } else n.handlers.get(name)?.(eventFor(n, data));
 }
 
-export function syncForms(roots: Node[], send: Send, press: (n: Node) => void) {
+export function syncForms(container: import("./renderer.js").NativeContainer, send: Send, press: (n: Node) => void) {
+  if (!container.formsDirty) return;
+  container.formsDirty = false;
+  if (!container.formCount) return;
+  const roots = container.rootChildren;
   const fields: Node[] = [],
     labels: Node[] = [];
   const ids = new Map<unknown, Node>();
   for (const n of walk(roots)) {
+    container.formVisits++;
     if (n.deferred) continue;
     if (n.tag === "label") labels.push(n);
     if (n.tag === "fieldset") {

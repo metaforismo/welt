@@ -205,6 +205,7 @@ export interface NativeNodeInstance {
   value?: string;
   location?: string;
   expanded?: boolean;
+  formCount?: number;
   fieldValue?: string;
   fieldChecked?: boolean;
   fieldPatch?: Record<string,unknown>;
@@ -250,9 +251,23 @@ export interface NativeContainer {
   readonly pool: SlotPool;
   readonly liveBySlot: Map<number, NativeNodeInstance>;
   readonly rootChildren: NativeNodeInstance[];
+  formCount: number;
+  formVisits: number;
+  formsDirty: boolean;
   commitSeq: number;
   builder: WireCommitBuilder | null;
   lastError: NativeCommitError | null;
+}
+
+const formTags = new Set(["input","button","textarea","select","label","fieldset"]);
+
+function formMutation(container: NativeContainer, parent: NativeNodeInstance | null, delta = 0) {
+  if (!container.formCount && !delta) return;
+  if (delta) container.formsDirty = true;
+  for (let p = parent; p; p = p.parent) {
+    if (delta) p.formCount = (p.formCount ?? 0) + delta;
+    if (p.tag === "label" || p.tag === "legend" || p.tag === "select") container.formsDirty = true;
+  }
 }
 
 function ensureBuilder(container: NativeContainer): WireCommitBuilder {
@@ -420,6 +435,10 @@ function retireSubtree(container: NativeContainer, node: NativeNodeInstance): vo
       stack.push(c);
     }
     container.liveBySlot.delete(cur.handle.slot);
+    if (formTags.has(cur.tag)) {
+      container.formCount--;
+      container.formsDirty = true;
+    }
     container.pool.retire(cur.handle);
     cur.parent = null;
     cur.attached = false;
@@ -522,6 +541,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       if (node.ornament) container.pool.retire(node.ornament);
       node.ornament = node.column = undefined;
       node.ornamentText = node.label = node.value = undefined;
+      if (node.formCount) container.formsDirty = true;
       node.fieldPatch = undefined;
       node.deferred = true;
       node.folded = false;
@@ -546,6 +566,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     if (node.eventMask) b.registerEvents(node.handle,node.eventMask);
     if (node.tag === "li") makeColumn(container,node,b);
     if (!node.omitted && !tableParent(parent)) b.insert(node.handle,parent.column ?? parent.handle,index);
+    if (node.formCount) container.formsDirty = true;
     node.deferred = false;
     dirty(node);
   }
@@ -649,7 +670,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       }
       if (node.tag === "ul" || node.tag === "ol") syncList(container,node);
     }
-    syncForms(container.rootChildren,(node,props)=>ensureBuilder(container).updateProps(node.handle,props),node=>{
+    syncForms(container,(node,props)=>ensureBuilder(container).updateProps(node.handle,props),node=>{
       if (!(node.eventMask & WireEventBit.press)) {
         node.eventMask |= WireEventBit.press;
         ensureBuilder(container).registerEvents(node.handle,node.eventMask);
@@ -733,6 +754,11 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         text: kind === WireElementKind.Button ? inlineText : "",
         attached: false,
       };
+      if (formTags.has(type)) {
+        inst.formCount = 1;
+        container.formCount++;
+        container.formsDirty = true;
+      }
       const style = styles.create(inst, props, currentEnv, styleEpoch, fiber);
       if (type==="input" && props.type==="file") warn(sourceLocation(fiber),"file","input type=file is unsupported.");
       if (type==="select" && props.multiple) warn(sourceLocation(fiber),"multiple","select multiple is unsupported.");
@@ -795,6 +821,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     appendInitialChild(parent, child) {
       const container = findContainerFor(parent);
       parent.children.push(child);
+      if (container) {
+        if (child.parent) formMutation(container,child.parent,-(child.formCount ?? 0));
+        formMutation(container,parent,child.formCount);
+      }
       child.parent = parent;
       dirty(parent);
       dirty(parent.parent);
@@ -818,6 +848,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         if (idx >= 0) child.parent.children.splice(idx, 1);
       }
       parent.children.push(child);
+      if (container) {
+        if (child.parent) formMutation(container,child.parent,-(child.formCount ?? 0));
+        formMutation(container,parent,child.formCount);
+      }
       child.parent = parent;
       dirty(parent);
       dirty(parent.parent);
@@ -836,6 +870,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const oldIdx = container.rootChildren.indexOf(child);
       if (oldIdx >= 0) container.rootChildren.splice(oldIdx, 1);
       container.rootChildren.push(child);
+      if (child.formCount) container.formsDirty = true;
       child.parent = null;
       child.attached = true;
       if (child.deferred || child.omitted || child.folded) return;
@@ -854,6 +889,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const idx = parent.children.indexOf(beforeChild);
       const insertAt = idx >= 0 ? idx : parent.children.length;
       parent.children.splice(insertAt, 0, child);
+      if (container) {
+        if (child.parent) formMutation(container,child.parent,-(child.formCount ?? 0));
+        formMutation(container,parent,child.formCount);
+      }
       child.parent = parent;
       dirty(parent);
       dirty(parent.parent);
@@ -874,6 +913,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const idx = container.rootChildren.indexOf(beforeChild);
       const insertAt = idx >= 0 ? idx : container.rootChildren.length;
       container.rootChildren.splice(insertAt, 0, child);
+      if (child.formCount) container.formsDirty = true;
       child.parent = null;
       child.attached = true;
       if (child.deferred || child.omitted || child.folded) return;
@@ -889,6 +929,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const idx = parent.children.indexOf(child);
       if (idx >= 0) parent.children.splice(idx, 1);
       if (container) {
+        formMutation(container,parent,-(child.formCount ?? 0));
         if (section(child.tag)) for (const row of child.children) {
           if (!row.deferred) ensureBuilder(container).remove(row.handle,true);
         }
@@ -910,6 +951,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const b = ensureBuilder(container);
       const { defaultRole } = resolveTag(type, nextProps);
 
+      if (formTags.has(type) || type === "option") {
+        const keys = new Set([...Object.keys(prevProps), ...Object.keys(nextProps)]);
+        for (const key of keys) if (key !== "children" && prevProps[key] !== nextProps[key]) container.formsDirty = true;
+      }
       dirty(instance);
       dirty(instance.parent);
       if (htmlMapping(type, nextProps) && !!instance.omitted !== invisible(type,nextProps)) {
@@ -968,7 +1013,8 @@ export function createHostConfig(): NativeReconcilerHostConfig<
 
       // Diff event handlers
       const { handlers, mask: bits } = extractHandlers(nextProps);
-      const mask = eventBits(type,nextProps,bits,instance.parent?.kind === WireElementKind.Text);
+      const mask = eventBits(type,nextProps,bits,instance.parent?.kind === WireElementKind.Text) |
+        (type === "button" && instance.activate ? WireEventBit.press : 0);
       instance.handlers = handlers;
       if (mask !== instance.eventMask) {
         instance.eventMask = mask;
@@ -979,6 +1025,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
 
     commitTextUpdate(textInstance, _oldText, newText) {
       const container = findContainerFor(textInstance);
+      if (container) formMutation(container,textInstance.parent);
       textInstance.text = newText;
       dirty(textInstance.parent);
       dirty(textInstance.parent?.parent ?? null);
@@ -1095,6 +1142,7 @@ export function mountNativeApp(
     pool: new SlotPool(),
     liveBySlot: new Map(),
     rootChildren: [],
+    formCount: 0, formVisits: 0, formsDirty: false,
     commitSeq: 0,
     builder: null,
     lastError: null,

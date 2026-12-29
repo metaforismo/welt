@@ -394,3 +394,23 @@ test("last default radio wins, label switches only its own form", (t) => {
     [true, false, true],
   );
 });
+
+test("outside counter visits zero form nodes with and without a mounted form", t => {
+  const rows = Array.from({length:1000}, (_,key)=>h("div",{key}));
+  const page = (count,form) => h("div",null,rows,h("p",null,String(count)),form);
+  const {app,get} = mount(t,page(0,null));
+  const c=app.container;
+  app.update(page(1,null));
+  assert.equal(c.formVisits,0);
+  const form = name=>h("form",null,h("label",{htmlFor:"f"},h("span",null,name)),input("text"));
+  app.update(page(1,form("A")));
+  assert.ok(c.formVisits>=1000);
+  assert.equal(c.formCount,2);
+  c.formVisits=0;
+  app.update(page(2,form("A")));
+  assert.equal(c.formVisits,0);
+  app.update(page(2,form("B")));
+  assert.equal(get("f").props.accessibilityLabel,"B");
+  app.update(page(3,null));
+  assert.equal(c.formCount,0);
+});

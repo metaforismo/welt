@@ -41,7 +41,7 @@ export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
   form: { htmlTag: "form", kind: WireElementKind.View, note: "Form container" },
   ul: { htmlTag: "ul", kind: WireElementKind.View, defaultRole: "list", note: "List container" },
   ol: { htmlTag: "ol", kind: WireElementKind.View, defaultRole: "list", note: "Ordered list container" },
-  li: { htmlTag: "li", kind: WireElementKind.View, note: "List item container" },
+  li: { htmlTag: "li", kind: WireElementKind.View, defaultRole: "listitem", defaultStyle: { flexDirection: "row" }, note: "List item container" },
   figure: { htmlTag: "figure", kind: WireElementKind.View, note: "Figure container" },
   figcaption: { htmlTag: "figcaption", kind: WireElementKind.Text, note: "Caption text" },
   p: { htmlTag: "p", block: true, kind: WireElementKind.Text, note: "Paragraph UILabel" },
@@ -60,6 +60,25 @@ export const HTML_ELEMENT_TABLE: Readonly<Record<string, HtmlNativeMapping>> = {
   input: { htmlTag: "input", kind: WireElementKind.TextField, note: "Maps by type: checkbox->Switch, range->Slider, date/time->DatePicker, else TextField" },
   textarea: { htmlTag: "textarea", kind: WireElementKind.TextArea, note: "Native UITextView" },
   select: { htmlTag: "select", kind: WireElementKind.Picker, note: "Native Picker control" },
+  table: { htmlTag: "table", kind: WireElementKind.View, defaultRole: "table", note: "HTML table" },
+  caption: { htmlTag: "caption", kind: WireElementKind.Text, note: "HTML caption" },
+  thead: { htmlTag: "thead", kind: WireElementKind.View, note: "HTML thead" },
+  tbody: { htmlTag: "tbody", kind: WireElementKind.View, note: "HTML tbody" },
+  tfoot: { htmlTag: "tfoot", kind: WireElementKind.View, note: "HTML tfoot" },
+  tr: { htmlTag: "tr", kind: WireElementKind.View, defaultRole: "row", defaultStyle: { flexDirection: "row" }, note: "HTML tr" },
+  th: { htmlTag: "th", kind: WireElementKind.View, defaultRole: "header", defaultStyle: { fontWeight: 600, flexGrow: 1, flexBasis: 0 }, note: "HTML th" },
+  td: { htmlTag: "td", kind: WireElementKind.View, defaultRole: "cell", defaultStyle: { flexGrow: 1, flexBasis: 0 }, note: "HTML td" },
+  dl: { htmlTag: "dl", kind: WireElementKind.View, note: "HTML dl" },
+  dt: { htmlTag: "dt", kind: WireElementKind.Text, defaultStyle: { fontWeight: 600 }, note: "HTML dt" },
+  dd: { htmlTag: "dd", kind: WireElementKind.View, defaultStyle: { marginLeft: 16 }, note: "HTML dd" },
+  blockquote: { htmlTag: "blockquote", kind: WireElementKind.View, defaultStyle: { paddingLeft: 16, borderLeftWidth: 3, borderColor: "separator" }, note: "HTML blockquote" },
+  hr: { htmlTag: "hr", kind: WireElementKind.View, defaultRole: "separator", defaultStyle: { marginVertical: 8, backgroundColor: "separator" }, note: "HTML hr" },
+  time: { htmlTag: "time", kind: WireElementKind.Text, note: "HTML time" },
+  output: { htmlTag: "output", kind: WireElementKind.Text, defaultRole: "status", note: "HTML output" },
+  details: { htmlTag: "details", kind: WireElementKind.View, note: "HTML details" },
+  summary: { htmlTag: "summary", kind: WireElementKind.Pressable, defaultRole: "button", defaultStyle: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" }, note: "HTML summary" },
+  progress: { htmlTag: "progress", kind: WireElementKind.ProgressView, defaultRole: "progressbar", note: "HTML progress" },
+  meter: { htmlTag: "meter", kind: WireElementKind.Gauge, defaultRole: "meter", note: "HTML meter" },
   dialog: { htmlTag: "dialog", kind: WireElementKind.Sheet, note: "Native modal Sheet or Alert" },
 };
 
@@ -147,13 +166,15 @@ export function click(node: NativeNodeInstance, payload: Props): boolean {
     current.handlers.get("press")?.(event);
     if (stopped) break;
   }
+  const summary = path.find(item => item.tag === "summary");
+  if (summary && !event.defaultPrevented) summary.toggle?.();
   const link = path.find(item => item.tag === "a");
   if (link && !event.defaultPrevented) follow(link);
   return true;
 }
 
 
-function sourceLocation(fiber?: HostFiber): string {
+export function sourceLocation(fiber?: HostFiber): string {
   return fiber?._debugStack?.stack?.split("\n").find(line =>
     !line.includes("node_modules/") && /\.[cm]?[jt]sx?:\d+:\d+/.test(line)
   )?.match(/([^/\\\s()]+\.[cm]?[jt]sx?:\d+):\d+/)?.[1] ?? "unknown:0";
@@ -184,7 +205,7 @@ function resolveStyle(tag: string, style: WeltStyleObject, parent: Resolved | un
   env: NativeEnvironment, epoch: number, warn: (name: string) => void): Resolved {
   const html = !tag.startsWith("welt-");
   const control = controls.has(tag);
-  const input = { ...style };
+  const input = tag === "hr" ? { height: 1 / env.window.scale, ...style } as WeltStyleObject : { ...style };
   let dependencies = 0;
   if (html) for (const key of inheritedKeys) {
     const value = input[key];
@@ -214,10 +235,16 @@ function resolveStyle(tag: string, style: WeltStyleObject, parent: Resolved | un
 
 function declarations(tag: string, props: Props): WeltStyleObject {
   const result = { ...htmlMapping(tag,props)?.defaultStyle };
+  if ((tag === "td" || tag === "th") && typeof props.colSpan === "number") {
+    result.flexGrow = Math.max(1, Math.trunc(props.colSpan));
+  }
   const raw = props.style;
   if (Array.isArray(raw)) {
     for (const item of raw.flat(4)) if (item && typeof item === "object") Object.assign(result,item);
   } else if (raw && typeof raw === "object") Object.assign(result,raw);
+  if (tag === "ul" || tag === "ol") {
+    for (const key of ["listStyle", "listStyleType", "list-style"]) if (result[key] === "none") delete result[key];
+  }
   return result;
 }
 
@@ -242,6 +269,10 @@ export class PhoneStyles {
     this.cache.set(props,result);
     if (fiber) this.owners.set(fiber,result);
     return result;
+  }
+
+  output(node: NativeNodeInstance) {
+    return this.mounted.get(node)?.output;
   }
 
   create(node: NativeNodeInstance, props: Props, env: NativeEnvironment, epoch: number, fiber?: HostFiber) {
@@ -292,4 +323,52 @@ export class PhoneStyles {
       if (JSON.stringify(before.output) !== JSON.stringify(next.output)) send(node,next.output);
     }
   }
+}
+
+export function semanticProps(tag: string, props: Props, out: Props) {
+  if (tag === "output") out.accessibilityLiveRegion = "polite";
+  if (tag === "dialog") out.open = !!props.open;
+  if (tag !== "progress" && tag !== "meter") return;
+  const min = tag === "meter" ? Number(props.min ?? 0) : 0;
+  const max = Number(props.max ?? 1);
+  if (tag === "progress") {
+    out.total = max > 0 ? max : 1;
+    out.indeterminate = props.value == null;
+    if (out.indeterminate) return;
+  } else {
+    out.min = min;
+    out.max = Math.max(min,max);
+  }
+  const value = Math.max(min, Math.min(Number(props.value ?? 0), Number(out.total ?? out.max)));
+  out.value = value;
+  const range = Number(out.total ?? out.max) - min;
+  out.accessibilityValue = Math.round(range > 0 ? 100 * (value - min) / range : 0) + "%";
+}
+
+export function contentLabel(node: NativeNodeInstance): string {
+  const stack = [node];
+  const text: string[] = [];
+  while (stack.length) {
+    const item = stack.pop()!;
+    if (item.omitted || (item !== node && (item.tag === "ul" || item.tag === "ol"))) continue;
+    if (item.text) text.push(item.text);
+    for (let i = item.children.length - 1; i >= 0; i--) stack.push(item.children[i]!);
+  }
+  return text.join("").trim();
+}
+
+export function listRows(list: NativeNodeInstance) {
+  const rows = list.children.filter(child => child.tag === "li" && !child.omitted);
+  const style = list.props.style as Props | undefined;
+  const none = [style?.listStyleType,style?.listStyle,style?.["list-style"]].includes("none");
+  const reversed = !!list.props.reversed;
+  let number = Number(list.props.start ?? (reversed ? rows.length : 1));
+  let depth = 1;
+  for (let p = list.parent; p; p = p.parent) if (p.tag === "ul" || p.tag === "ol") depth++;
+  return rows.map((row,index) => {
+    if (row.props.value != null) number = Number(row.props.value);
+    const marker = none ? "" : list.tag === "ol" ? number + "." : depth === 1 ? "•" : depth === 2 ? "◦" : "▪";
+    number += reversed ? -1 : 1;
+    return { row, marker, label: contentLabel(row), position: (index+1) + " of " + rows.length };
+  });
 }

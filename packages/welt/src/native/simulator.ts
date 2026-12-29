@@ -1464,7 +1464,7 @@ export async function createSimulatorSession(
             n.props["placeholder"] ??
             (n.kind === WireElementKind.Text ? collectPlainText(n) : ""),
         );
-        const value =
+        const value = typeof n.props.accessibilityValue === "string" ? n.props.accessibilityValue :
           n.kind === WireElementKind.TextField || n.kind === WireElementKind.TextArea || n.kind === WireElementKind.SearchField
             ? String(n.props["value"] ?? "")
             : n.kind === WireElementKind.Switch

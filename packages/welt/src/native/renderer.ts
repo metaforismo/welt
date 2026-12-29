@@ -18,7 +18,7 @@ import {
 } from "./wire.js";
 
 import { StyleDependency } from "./css.js";
-import { PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
+import { semanticProps, sourceLocation, listRows, contentLabel, PhoneStyles, htmlMapping, reportUnsupported, registerLink, click, type HostFiber } from "./html.js";
 export { HTML_ELEMENT_TABLE, type HtmlNativeMapping } from "./html.js";
 
 const NATIVE_TAG_KINDS: Readonly<Record<string, WireElementKindValue>> = {
@@ -185,7 +185,7 @@ const EVENT_PROP_MAP: ReadonlyArray<readonly [string, string, number]> = [
 ];
 
 export interface NativeNodeInstance {
-  readonly handle: WireHandle;
+  handle: WireHandle;
   readonly kind: WireElementKindValue;
   readonly tag: string;
   props: Record<string, unknown>;
@@ -197,6 +197,16 @@ export interface NativeNodeInstance {
   attached: boolean;
   omitted?: boolean;
   folded?: boolean;
+  deferred?: boolean;
+  column?: WireHandle;
+  ornament?: WireHandle;
+  ornamentText?: string;
+  label?: string;
+  value?: string;
+  location?: string;
+  expanded?: boolean;
+  toggle?: () => void;
+  fallback?: NativeNodeInstance;
 }
 
 class SlotPool {
@@ -304,6 +314,7 @@ function extractWireProps(
       out[k] = v;
     }
   }
+  semanticProps(type, props, out);
   return out;
 }
 
@@ -329,6 +340,27 @@ function extractHandlers(props: Record<string, unknown>): { handlers: Map<string
     }
   }
   return { handlers, mask };
+}
+
+function section(tag: string) {
+  return tag === "thead" || tag === "tbody" || tag === "tfoot";
+}
+
+function tableParent(node: NativeNodeInstance) {
+  return node.tag === "table" || section(node.tag);
+}
+
+function eventBits(type: string, props: Record<string, unknown>, bits: number, inline: boolean) {
+  if (type === "dialog") return bits | WireEventBit.dismiss | WireEventBit.cancel;
+  if (type === "summary" || (type === "a" && props.href && !inline)) return bits | WireEventBit.press;
+  return bits;
+}
+
+function makeColumn(container: NativeContainer, node: NativeNodeInstance, b: WireCommitBuilder) {
+  node.column = container.pool.alloc();
+  b.create(node.column, WireElementKind.View);
+  b.setStyle(node.column, compileStyleObject({flexGrow: 1, flexBasis: 0}));
+  b.insert(node.column, node.handle, WIRE_INDEX_APPEND);
 }
 
 function wireIndex(siblings: NativeNodeInstance[], index: number): number {
@@ -364,7 +396,7 @@ function foldSpaces(parent: NativeNodeInstance, b: WireCommitBuilder) {
       previous = undefined;
       if (!child.folded) b.remove(child.handle, false);
     } else {
-      if (child.folded) b.insert(child.handle, parent.handle, wireIndex(parent.children, index));
+      if (child.folded) b.insert(child.handle, parent.column ?? parent.handle, wireIndex(parent.children, index));
       previous = child;
     }
     child.folded = !!fold;
@@ -375,8 +407,11 @@ function retireSubtree(container: NativeContainer, node: NativeNodeInstance): vo
   const stack: NativeNodeInstance[] = [node];
   while (stack.length > 0) {
     const cur = stack.pop()!;
+    if (cur.column) container.pool.retire(cur.column);
+    if (cur.ornament) container.pool.retire(cur.ornament);
+    if (cur.fallback) stack.push(cur.fallback);
     for (const c of cur.children) {
-      if (c.omitted || c.folded) ensureBuilder(container).remove(c.handle, true);
+      if (!c.deferred && (c.omitted || c.folded)) ensureBuilder(container).remove(c.handle, true);
       stack.push(c);
     }
     container.liveBySlot.delete(cur.handle.slot);
@@ -390,7 +425,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
   NativeNodeInstance,
   NativeNodeInstance,
   NativeContainer,
-  { inText: boolean }
+  { inText: boolean; inDetails?: boolean }
 > {
   let updatePriority = 0;
   const reported = new Set<string>();
@@ -398,7 +433,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
   const changed = new Map<NativeNodeInstance, HostFiber | undefined>();
   function refresh(container: NativeContainer, flags: number) {
     styles.refresh(container.rootChildren, currentEnv, styleEpoch, flags, changed, (node, style) => {
-      ensureBuilder(container).setStyle(node.handle, compileStyleObject(style));
+      if (!node.deferred) ensureBuilder(container).setStyle(node.handle, compileStyleObject(style));
     });
     changed.clear();
   }
@@ -413,6 +448,202 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       console.error(`Welt commit refused (${err.code} @ row ${err.rowIndex}): ${err.reason}`);
     }
   }
+  function warn(location: string, key: string, message: string) {
+    const id = key + ":" + location.split(":")[0];
+    if (!currentEnv.isDev || reported.has(id)) return;
+    reported.add(id);
+    console.warn(`WELT_HTML ${location} ${message}`);
+  }
+
+  function ornament(container: NativeContainer, node: NativeNodeInstance, text: string, trailing = false) {
+    if (node.ornamentText === text) return;
+    const b = ensureBuilder(container);
+    node.ornamentText = text;
+    if (!text) {
+      if (node.ornament) {
+        b.remove(node.ornament, true);
+        container.pool.retire(node.ornament);
+        node.ornament = undefined;
+      }
+      return;
+    }
+    if (!node.ornament) {
+      const handle = node.ornament = container.pool.alloc();
+      b.create(handle, WireElementKind.Text, { accessibilityHidden: true });
+      b.setStyle(handle, compileStyleObject(trailing ? { color: "secondaryLabel", marginLeft: "auto" } :
+        { width: 24, textAlign: "right", flexShrink: 0 }));
+      b.insert(handle, node.handle, trailing ? WIRE_INDEX_APPEND : 0);
+    }
+    b.setText(node.ornament, text, false);
+  }
+
+  function describe(container: NativeContainer, node: NativeNodeInstance, label: string, value: string) {
+    if (node.label === label && node.value === value) return;
+    node.label = label;
+    node.value = value;
+    ensureBuilder(container).updateProps(node.handle, { accessibilityLabel: label, accessibilityValue: value });
+  }
+
+  function syncList(container: NativeContainer, node: NativeNodeInstance) {
+    const rows = listRows(node);
+    const counts = new Map<string, number>();
+    for (const {row, marker, label, position} of rows) {
+      ornament(container, row, marker);
+      describe(container, row, label, position);
+      if (rows.length > 50 && currentEnv.isDev) {
+        const shape = row.children.map(child => child.tag).join("/");
+        counts.set(shape, (counts.get(shape) ?? 0) + 1);
+      }
+    }
+    for (const count of counts.values()) if (count > 50) {
+      warn(node.location ?? "unknown:0", "list", `${count} similar rows. Use <List> for recycling.`);
+    }
+  }
+
+  // A closed disclosure retains React instances only. Reopening uses fresh wire generations.
+  function conceal(container: NativeContainer, root: NativeNodeInstance) {
+    const b = ensureBuilder(container);
+    b.remove(root.handle, true);
+    const stack = [root];
+    while (stack.length) {
+      const node = stack.pop()!;
+      if (node.tag === "table") tableOrder.delete(node);
+      for (const child of node.children) if (!child.deferred || section(child.tag)) {
+        if (child.omitted || child.folded) b.remove(child.handle, true);
+        stack.push(child);
+      }
+      if (node.fallback) stack.push(node.fallback);
+      if (node.column) container.pool.retire(node.column);
+      if (node.ornament) container.pool.retire(node.ornament);
+      node.ornament = node.column = undefined;
+      node.ornamentText = node.label = node.value = undefined;
+      node.deferred = true;
+      node.folded = false;
+      container.liveBySlot.delete(node.handle.slot);
+      container.pool.retire(node.handle);
+      node.handle = container.pool.alloc();
+      container.liveBySlot.set(node.handle.slot, node);
+    }
+  }
+
+  function reveal(container: NativeContainer, node: NativeNodeInstance, parent: NativeNodeInstance, index: number) {
+    const b = ensureBuilder(container);
+    const mapping = htmlMapping(node.tag, node.props);
+    const props = extractWireProps(node.tag,node.props,mapping?.defaultRole);
+    if (node.kind === WireElementKind.Button && node.text) props.title = node.text;
+    b.create(node.handle,node.kind,props);
+    const records = compileStyleObject(styles.output(node));
+    if (records.length) b.setStyle(node.handle,records);
+    if (node.tag === "#text" || node.tag === "br" || node.props.selectable) {
+      b.setText(node.handle,node.tag === "br" ? "\n" : node.text,!!node.props.selectable);
+    }
+    if (node.eventMask) b.registerEvents(node.handle,node.eventMask);
+    if (node.tag === "li") makeColumn(container,node,b);
+    if (!node.omitted && !tableParent(parent)) b.insert(node.handle,parent.column ?? parent.handle,index);
+    node.deferred = false;
+    dirty(node);
+  }
+
+  function disclosure(container: NativeContainer, node: NativeNodeInstance) {
+    const open = Boolean(node.props.open ?? node.expanded);
+    let summary = node.children.find(child => child.tag === "summary");
+    if (summary && node.fallback) {
+      if (!node.fallback.deferred) ensureBuilder(container).remove(node.fallback.handle,true);
+      retireSubtree(container,node.fallback);
+      node.fallback = undefined;
+    }
+    if (!summary) {
+      if (!node.fallback) {
+        const handle = container.pool.alloc();
+        node.fallback = { handle, kind: WireElementKind.Pressable, tag: "summary", props: {}, parent: node,
+          children: [], handlers: new Map(), eventMask: WireEventBit.press, text: "", attached: true, deferred: true };
+        container.liveBySlot.set(handle.slot,node.fallback);
+        styles.create(node.fallback,{},currentEnv,styleEpoch);
+      }
+      summary = node.fallback;
+    }
+    if (summary.deferred) {
+      reveal(container, summary, node, 0);
+      if (summary === node.fallback) {
+        const b = ensureBuilder(container);
+        const title = summary.column = container.pool.alloc();
+        b.create(title,WireElementKind.Text);
+        b.setText(title,"Details",false);
+        b.insert(title,summary.handle,0);
+      }
+    }
+    describe(container,summary,summary === node.fallback ? "Details" : contentLabel(summary),open ? "expanded" : "collapsed");
+    ornament(container,summary,open ? "⌄" : "›",true);
+    summary.toggle = () => {
+      if (node.props.open == null) {
+        node.expanded = !open;
+        syncStructures(container);
+        flush(container);
+      }
+      const toggle = node.props.onToggle;
+      if (typeof toggle === "function") toggle({ currentTarget: { ...node.props, open: !open }, newState: open ? "closed" : "open" });
+    };
+    for (const child of node.children) {
+      if (child !== summary && !open && !child.deferred) conceal(container,child);
+    }
+    return open;
+  }
+
+  const tableOrder = new WeakMap<NativeNodeInstance, WireHandle[]>();
+
+  function syncTable(container: NativeContainer, table: NativeNodeInstance) {
+    const rows = table.children.flatMap(child => section(child.tag) ? child.children : [child])
+      .filter(child => !child.omitted);
+    const ordered = [...rows.filter(n => n.tag === "caption"), ...rows.filter(n => n.tag !== "caption")];
+    const previous = tableOrder.get(table) ?? [];
+    const existing = new Set(previous);
+    let first = true;
+    for (const [i, row] of ordered.entries()) {
+      if (row.deferred) reveal(container,row,table,i);
+      if (previous[i] !== row.handle) {
+        const b = ensureBuilder(container);
+        if (existing.has(row.handle)) b.move(row.handle,table.handle,i);
+        else b.insert(row.handle,table.handle,i);
+      }
+      if (row.tag !== "tr") continue;
+      if (first && row.ornament) {
+        ensureBuilder(container).remove(row.ornament,true);
+        container.pool.retire(row.ornament);
+        row.ornament = undefined;
+      } else if (!first && !row.ornament) {
+        const b = ensureBuilder(container);
+        const line = row.ornament = container.pool.alloc();
+        b.create(line,WireElementKind.View,{accessibilityHidden:true});
+        b.setStyle(line,compileStyleObject({position:"absolute",top:0,left:0,width:"100%",
+          height:1/currentEnv.window.scale,backgroundColor:"separator"}));
+        b.insert(line,row.handle,WIRE_INDEX_APPEND);
+      }
+      first = false;
+    }
+    tableOrder.set(table,ordered.map(row=>row.handle));
+    return ordered;
+  }
+
+  function syncStructures(container: NativeContainer) {
+    const stack = container.rootChildren.slice();
+    while (stack.length) {
+      const node = stack.pop()!;
+      if (node.tag === "table") {
+        for (const row of syncTable(container,node)) stack.push(row);
+        continue;
+      }
+      const show = node.tag !== "details" || disclosure(container,node);
+      let index = node.fallback ? 1 : 0;
+      for (const child of node.children) {
+        if (!show && child.tag !== "summary") continue;
+        if (child.deferred) reveal(container, child, node, index);
+        if (!child.omitted && !child.folded) index++;
+        stack.push(child);
+      }
+      if (node.tag === "ul" || node.tag === "ol") syncList(container,node);
+    }
+  }
+
   const paragraphs = new Set<NativeNodeInstance>();
   function dirty(node: NativeNodeInstance | null) {
     if (node?.kind === WireElementKind.Text && !node.tag.startsWith("welt-")) paragraphs.add(node);
@@ -438,7 +669,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     getChildHostContext(parentCtx, type) {
       const lower = type.toLowerCase();
       const kind = htmlMapping(lower, {})?.kind;
-      return { inText: type === "welt-text" || type === "welt-button" ||
+      return { inDetails: parentCtx.inDetails || type === "details", inText: type === "welt-text" || type === "welt-button" ||
         kind === WireElementKind.Text || (parentCtx.inText && !kind) };
     },
     getPublicInstance(inst) {
@@ -449,9 +680,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     },
     resetAfterCommit(container) {
       if (changed.size) refresh(container, 0);
+      syncStructures(container);
       const b = container.builder;
       if (b) for (const node of paragraphs) {
-        if (container.liveBySlot.get(node.handle.slot) === node) foldSpaces(node, b);
+        if (!node.deferred && container.liveBySlot.get(node.handle.slot) === node) foldSpaces(node, b);
       }
       paragraphs.clear();
       flush(container);
@@ -464,7 +696,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const handle = container.pool.alloc();
       const wireProps = extractWireProps(type, props, defaultRole);
       const { handlers, mask: bits } = extractHandlers(props);
-      const mask = type === "a" && props.href && !context.inText ? bits | WireEventBit.press : bits;
+      const mask = eventBits(type,props,bits,context.inText);
       const selectable = Boolean(props["selectable"]);
       const inlineText =
         typeof props["children"] === "string" || typeof props["children"] === "number"
@@ -472,11 +704,13 @@ export function createHostConfig(): NativeReconcilerHostConfig<
           : "";
 
       const b = ensureBuilder(container);
-      b.create(handle, kind, wireProps);
+      if (!context.inDetails && !section(type)) b.create(handle, kind, wireProps);
       const inst: NativeNodeInstance = {
         handle,
         kind,
         tag: type,
+        deferred: context.inDetails || section(type),
+        location: type === "ol" || type === "ul" ? sourceLocation(fiber) : undefined,
         omitted: unsupported || Boolean(props.hidden),
         props: { ...props },
         parent: null,
@@ -486,17 +720,20 @@ export function createHostConfig(): NativeReconcilerHostConfig<
         text: kind === WireElementKind.Button ? inlineText : "",
         attached: false,
       };
-      const recs = compileStyleObject(styles.create(inst, props, currentEnv, styleEpoch, fiber));
-      if (recs.length > 0) b.setStyle(handle, recs);
-      if (type === "br") {
-        b.setText(handle, "\n", false);
-      } else if (kind === WireElementKind.Text && selectable) {
-        b.setText(handle, "", true);
-      } else if (kind === WireElementKind.Button && inlineText.length > 0 && wireProps["title"] === undefined) {
-        b.updateProps(handle, { title: inlineText });
+      const style = styles.create(inst, props, currentEnv, styleEpoch, fiber);
+      if (props.rowSpan != null && (type === "td" || type === "th")) {
+        warn(sourceLocation(fiber), "rowSpan", "rowSpan is unsupported. Use separate rows.");
       }
-      if (mask !== 0) {
-        b.registerEvents(handle, mask);
+      if (!inst.deferred) {
+        const recs = compileStyleObject(style);
+        if (recs.length > 0) b.setStyle(handle, recs);
+        if (type === "br") b.setText(handle, "\n", false);
+        else if (kind === WireElementKind.Text && selectable) b.setText(handle, "", true);
+        else if (kind === WireElementKind.Button && inlineText.length > 0 && wireProps["title"] === undefined) {
+          b.updateProps(handle, { title: inlineText });
+        }
+        if (mask !== 0) b.registerEvents(handle, mask);
+        if (type === "li") makeColumn(container, inst, b);
       }
 
       container.liveBySlot.set(handle.slot, inst);
@@ -508,12 +745,15 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const kind = context.inText ? WireElementKind.RawText : WireElementKind.Text;
       const handle = container.pool.alloc();
       const b = ensureBuilder(container);
-      b.create(handle, kind);
-      b.setText(handle, text, false);
+      if (!context.inDetails) {
+        b.create(handle, kind);
+        b.setText(handle, text, false);
+      }
       const inst: NativeNodeInstance = {
         handle,
         kind,
         tag: "#text",
+        deferred: context.inDetails,
         props: {},
         parent: null,
         children: [],
@@ -524,7 +764,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       };
       if (kind === WireElementKind.Text) {
         const recs = compileStyleObject(styles.create(inst, inst.props, currentEnv, styleEpoch, fiber));
-        if (recs.length > 0) b.setStyle(handle, recs);
+        if (!inst.deferred && recs.length > 0) b.setStyle(handle, recs);
       }
       container.liveBySlot.set(handle.slot, inst);
       return inst;
@@ -544,9 +784,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       dirty(parent);
       dirty(parent.parent);
       child.attached = true;
-      if (child.omitted || child.folded) return;
+      if (tableParent(parent)) return;
+      if (child.deferred || child.omitted || child.folded) return;
       if (container) {
-        ensureBuilder(container).insert(child.handle, parent.handle, WIRE_INDEX_APPEND);
+        ensureBuilder(container).insert(child.handle, parent.column ?? parent.handle, WIRE_INDEX_APPEND);
       }
     },
 
@@ -566,11 +807,12 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       dirty(parent);
       dirty(parent.parent);
       child.attached = true;
-      if (child.omitted || child.folded) return;
+      if (tableParent(parent)) return;
+      if (child.deferred || child.omitted || child.folded) return;
       if (container) {
         const b = ensureBuilder(container);
-        if (alreadyParented) b.move(child.handle, parent.handle, WIRE_INDEX_APPEND);
-        else b.insert(child.handle, parent.handle, WIRE_INDEX_APPEND);
+        if (alreadyParented) b.move(child.handle, parent.column ?? parent.handle, WIRE_INDEX_APPEND);
+        else b.insert(child.handle, parent.column ?? parent.handle, WIRE_INDEX_APPEND);
       }
     },
 
@@ -581,7 +823,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       container.rootChildren.push(child);
       child.parent = null;
       child.attached = true;
-      if (child.omitted || child.folded) return;
+      if (child.deferred || child.omitted || child.folded) return;
       const b = ensureBuilder(container);
       if (alreadyAttached) b.move(child.handle, WIRE_ROOT, WIRE_INDEX_APPEND);
       else b.insert(child.handle, WIRE_ROOT, WIRE_INDEX_APPEND);
@@ -601,11 +843,12 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       dirty(parent);
       dirty(parent.parent);
       child.attached = true;
-      if (child.omitted || child.folded) return;
+      if (tableParent(parent)) return;
+      if (child.deferred || child.omitted || child.folded) return;
       if (container) {
         const b = ensureBuilder(container);
-        if (alreadyAttached) b.move(child.handle, parent.handle, wireIndex(parent.children, insertAt));
-        else b.insert(child.handle, parent.handle, wireIndex(parent.children, insertAt));
+        if (alreadyAttached) b.move(child.handle, parent.column ?? parent.handle, wireIndex(parent.children, insertAt));
+        else b.insert(child.handle, parent.column ?? parent.handle, wireIndex(parent.children, insertAt));
       }
     },
 
@@ -618,7 +861,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       container.rootChildren.splice(insertAt, 0, child);
       child.parent = null;
       child.attached = true;
-      if (child.omitted || child.folded) return;
+      if (child.deferred || child.omitted || child.folded) return;
       const b = ensureBuilder(container);
       if (alreadyAttached) b.move(child.handle, WIRE_ROOT, wireIndex(container.rootChildren, insertAt));
       else b.insert(child.handle, WIRE_ROOT, wireIndex(container.rootChildren, insertAt));
@@ -631,7 +874,10 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       const idx = parent.children.indexOf(child);
       if (idx >= 0) parent.children.splice(idx, 1);
       if (container) {
-        ensureBuilder(container).remove(child.handle, true);
+        if (section(child.tag)) for (const row of child.children) {
+          if (!row.deferred) ensureBuilder(container).remove(row.handle,true);
+        }
+        if (!child.deferred) ensureBuilder(container).remove(child.handle, true);
         retireSubtree(container, child);
       }
     },
@@ -639,7 +885,7 @@ export function createHostConfig(): NativeReconcilerHostConfig<
     removeChildFromContainer(container, child) {
       const idx = container.rootChildren.indexOf(child);
       if (idx >= 0) container.rootChildren.splice(idx, 1);
-      ensureBuilder(container).remove(child.handle, true);
+      if (!child.deferred) ensureBuilder(container).remove(child.handle, true);
       retireSubtree(container, child);
     },
 
@@ -654,8 +900,12 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       if (htmlMapping(type, nextProps) && !!instance.omitted !== Boolean(nextProps.hidden)) {
         const siblings = instance.parent?.children ?? container.rootChildren;
         instance.omitted = Boolean(nextProps.hidden);
-        if (instance.omitted) b.remove(instance.handle, false);
-        else b.insert(instance.handle, instance.parent?.handle ?? WIRE_ROOT, wireIndex(siblings, siblings.indexOf(instance)));
+        if (!instance.deferred) {
+          if (instance.omitted) b.remove(instance.handle, false);
+          else if (!instance.parent || !tableParent(instance.parent)) {
+            b.insert(instance.handle, instance.parent?.column ?? instance.parent?.handle ?? WIRE_ROOT, wireIndex(siblings, siblings.indexOf(instance)));
+          }
+        }
       }
 
       // Diff non-style props
@@ -686,29 +936,28 @@ export function createHostConfig(): NativeReconcilerHostConfig<
           hasPropDiff = true;
         }
       }
-      if (hasPropDiff) {
+      if (hasPropDiff && !instance.deferred) {
         b.updateProps(instance.handle, diff);
       }
 
-      if (prevProps.style !== nextProps.style) changed.set(instance, fiber);
+      if (prevProps.style !== nextProps.style || prevProps.colSpan !== nextProps.colSpan) changed.set(instance, fiber);
 
       // Diff selectable text flag
       if (instance.kind === WireElementKind.Text) {
         const prevSel = Boolean(prevProps["selectable"]);
         const nextSel = Boolean(nextProps["selectable"]);
-        if (prevSel !== nextSel) {
+        if (!instance.deferred && prevSel !== nextSel) {
           b.setText(instance.handle, instance.text, nextSel);
         }
       }
 
       // Diff event handlers
       const { handlers, mask: bits } = extractHandlers(nextProps);
-      const mask = type === "a" && nextProps.href && instance.parent?.kind !== WireElementKind.Text
-        ? bits | WireEventBit.press : bits;
+      const mask = eventBits(type,nextProps,bits,instance.parent?.kind === WireElementKind.Text);
       instance.handlers = handlers;
       if (mask !== instance.eventMask) {
         instance.eventMask = mask;
-        b.registerEvents(instance.handle, mask);
+        if (!instance.deferred) b.registerEvents(instance.handle, mask);
       }
       instance.props = { ...nextProps };
     },
@@ -718,14 +967,14 @@ export function createHostConfig(): NativeReconcilerHostConfig<
       textInstance.text = newText;
       dirty(textInstance.parent);
       dirty(textInstance.parent?.parent ?? null);
-      if (container) {
+      if (container && !textInstance.deferred) {
         ensureBuilder(container).setText(textInstance.handle, newText, false);
       }
     },
 
     clearContainer(container) {
       for (const child of [...container.rootChildren]) {
-        ensureBuilder(container).remove(child.handle, true);
+        if (!child.deferred) ensureBuilder(container).remove(child.handle, true);
         retireSubtree(container, child);
       }
       container.rootChildren.length = 0;
@@ -867,7 +1116,8 @@ export function mountNativeApp(
     }
     const handler = node.handlers.get(eventName);
     const htmlClick = eventName === "press" && !!htmlMapping(node.tag, node.props);
-    if (!handler && !htmlClick) return false;
+    const dismiss = node.tag === "dialog" && (eventName === "dismiss" || eventName === "cancel");
+    if (node.deferred || (!handler && !htmlClick && !dismiss)) return false;
     let payload: Record<string, unknown> = {};
     try {
       const parsed: unknown = JSON.parse(payloadJSON);
@@ -876,7 +1126,12 @@ export function mountNativeApp(
       payload = {};
     }
     const run = (): void => {
-      if (htmlClick) click(node, payload);
+      if (dismiss) {
+        let prevented = false;
+        const event = { currentTarget: node.props, preventDefault() { prevented = true; } };
+        if (typeof node.props.onCancel === "function") node.props.onCancel(event);
+        if (!prevented && typeof node.props.onClose === "function") node.props.onClose(event);
+      } else if (htmlClick) click(node, payload);
       else handler?.(payload);
     };
     if (reconciler.flushSyncFromReconciler) {
@@ -885,6 +1140,12 @@ export function mountNativeApp(
       reconciler.flushSync(run);
     } else {
       run();
+    }
+    if (dismiss && node.props.open && container.liveBySlot.get(slot) === node) {
+      const b = ensureBuilder(container);
+      b.updateProps(node.handle, {open:true});
+      container.builder = null;
+      container.lastError = container.bridge.commit(b.finish());
     }
     return true;
   };

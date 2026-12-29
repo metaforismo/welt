@@ -958,7 +958,11 @@ export async function createSimulatorSession(
     }
 
     // Layout open sheets matching UISheetPresentationController .medium() / .large() detent geometry
-    for (const n of nodes.values()) {
+    for (const n of documentOrder()) {
+      if (n.kind === WireElementKind.Alert && n.props.open === true) {
+        n.visibleOnScreen = true;
+        n.absRect = { x: 48, y: device.height * 0.35, width: device.width - 96, height: 160 };
+      }
       if (n.kind === WireElementKind.Sheet && n.props["open"] !== false) {
         const detents = Array.isArray(n.props["detents"]) ? (n.props["detents"] as unknown[]) : ["medium", "large"];
         const firstDetent = String(detents[0] ?? "medium");
@@ -1087,7 +1091,7 @@ export async function createSimulatorSession(
           };
           for (const cid of n.children) {
             const c = nodes.get(cid);
-            if (c && c.visibleOnScreen && c.kind !== WireElementKind.RawText) {
+            if (c && c.visibleOnScreen && c.kind !== WireElementKind.RawText && c.kind !== WireElementKind.Sheet && c.kind !== WireElementKind.Alert) {
               children.push(toRenderNode(c, viewPath, depth + 1));
             }
           }
@@ -1244,7 +1248,7 @@ export async function createSimulatorSession(
           }
           for (const cid of n.children) {
             const c = nodes.get(cid);
-            if (c && c.visibleOnScreen && c.kind !== WireElementKind.RawText) {
+            if (c && c.visibleOnScreen && c.kind !== WireElementKind.RawText && c.kind !== WireElementKind.Sheet && c.kind !== WireElementKind.Alert) {
               children.push(toRenderNode(c, viewPath, depth + 1));
             }
           }
@@ -1253,7 +1257,7 @@ export async function createSimulatorSession(
         default: {
           for (const cid of n.children) {
             const c = nodes.get(cid);
-            if (c && c.visibleOnScreen && c.kind !== WireElementKind.RawText) {
+            if (c && c.visibleOnScreen && c.kind !== WireElementKind.RawText && c.kind !== WireElementKind.Sheet && c.kind !== WireElementKind.Alert) {
               children.push(toRenderNode(c, viewPath, depth + 1));
             }
           }
@@ -1280,9 +1284,9 @@ export async function createSimulatorSession(
     };
 
     const topChildren: SimulatorRenderNode[] = [];
-    for (const n of nodes.values()) {
+    for (const n of documentOrder()) {
       if (
-        n.visibleOnScreen &&
+        n.visibleOnScreen && n.kind !== WireElementKind.Alert && n.kind !== WireElementKind.Sheet &&
         (n.parentSlot === 0 ||
           nodes.get(n.parentSlot ?? -1)?.kind === WireElementKind.NavScreen ||
           nodes.get(n.parentSlot ?? -1)?.kind === WireElementKind.TabItem)
@@ -1292,7 +1296,7 @@ export async function createSimulatorSession(
     }
 
     // Add active Alert / Sheet overlays
-    for (const n of nodes.values()) {
+    for (const n of documentOrder()) {
       if (n.kind === WireElementKind.Sheet && n.props["open"] !== false) {
         const sheetKids = n.children
           .map((cid) => nodes.get(cid))
@@ -1404,20 +1408,40 @@ export async function createSimulatorSession(
     return null;
   };
 
+  function* documentOrder(): Generator<SimNode> {
+    const stack = rootChildren.slice().reverse();
+    const overlays: SimNode[] = [];
+    let next = 0;
+    while (stack.length || next < overlays.length) {
+      const presenting = stack.length === 0;
+      const node = presenting ? overlays[next++] : nodes.get(stack.pop()!);
+      if (!node) continue;
+      if (!presenting && (node.kind === WireElementKind.Sheet || node.kind === WireElementKind.Alert)) {
+        if (node.kind === WireElementKind.Alert ? node.props.open === true : node.props.open !== false) {
+          overlays.push(node);
+        }
+        continue;
+      }
+      yield node;
+      for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
+    }
+  }
+
   const findTarget = (target: string | { readonly x: number; readonly y: number }): SimNode | null => {
     if (typeof target === "string") {
       // Match testID first, then accessibilityLabel / title / text / tab title
-      for (const n of nodes.values()) {
-        if (n.props["testID"] === target) return n;
+      for (const n of documentOrder()) {
+        if (n.visibleOnScreen && n.props["testID"] === target) return n;
       }
-      for (const n of nodes.values()) {
+      for (const n of documentOrder()) {
+        if (!n.visibleOnScreen) continue;
         const label = String(n.props["accessibilityLabel"] ?? n.props["title"] ?? n.props["placeholder"] ?? collectPlainText(n));
         if (label === target) return n;
       }
       return null;
     }
     let best: SimNode | null = null;
-    for (const n of nodes.values()) {
+    for (const n of documentOrder()) {
       if (!n.visibleOnScreen) continue;
       const r = n.absRect;
       if (target.x >= r.x && target.x <= r.x + r.width && target.y >= r.y && target.y <= r.y + r.height) {
@@ -1430,7 +1454,7 @@ export async function createSimulatorSession(
   return {
     describe(): SimulatorScreenDescription {
       const elements: SimulatorElementDescription[] = [];
-      for (const n of nodes.values()) {
+      for (const n of documentOrder()) {
         if (!n.visibleOnScreen || n.kind === WireElementKind.RawText) continue;
         const kind = KIND_NAMES[n.kind] ?? "View";
         const testID = typeof n.props["testID"] === "string" ? n.props["testID"] : "";
@@ -1512,7 +1536,7 @@ export async function createSimulatorSession(
     tap(target): SimulatorActionResult {
       // Check tab target like "tab-catalog" or tab title
       if (typeof target === "string") {
-        for (const n of nodes.values()) {
+        for (const n of documentOrder()) {
           if (n.kind === WireElementKind.TabBar) {
             for (let i = 0; i < n.children.length; i++) {
               const tab = nodes.get(n.children[i]!);
@@ -1523,7 +1547,7 @@ export async function createSimulatorSession(
               }
             }
           }
-          if (n.kind === WireElementKind.List) {
+          if (n.visibleOnScreen && n.kind === WireElementKind.List) {
             const rawItems = Array.isArray(n.props["items"]) ? (n.props["items"] as Array<Record<string, unknown>>) : [];
             const idx = rawItems.findIndex(
               (item, i) => item["testID"] === target || `list-item-${item["id"] ?? i}` === target || item["title"] === target,

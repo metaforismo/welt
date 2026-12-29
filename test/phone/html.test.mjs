@@ -131,3 +131,22 @@ test("editing a separator restores the original strong text", async t => {
   s.update(page(null));
   assert.equal(s.describe().elements[0].label, "onetwo");
 });
+
+test("the centre of a button hits the button above its enclosing view", async t => {
+  let taps = 0;
+  const s = await screen(t, h("div", null, h("button", { onClick: () => taps++ }, "Save")));
+  const button = s.describe().elements.find(e => e.kind === "Button");
+  const { x, y, width, height } = button.frame;
+  const tap = s.tap({ x: x + width / 2, y: y + height / 2 });
+  assert.equal(tap.targetSlot, button.slot);
+  assert.equal(taps, 1);
+});
+
+test("hidden identifiers and names are absent and presentations follow page content", async t => {
+  const s = await screen(t, h("div", null,
+    h("button", { hidden: true, id: "gone" }, "Hidden"),
+    h("welt-sheet", { open: true }, h("p", null, "Sheet text")),
+    h("p", null, "Page text")));
+  for (const name of ["gone", "Hidden"]) assert.equal(s.tap(name).ok, false);
+  assert.deepEqual(s.describe().elements.map(e => e.label || e.kind), ["View", "Page text", "Sheet", "Sheet text"]);
+});

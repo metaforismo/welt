@@ -57,6 +57,7 @@ function buildTemplateFiles(
         module: "ESNext",
         moduleResolution: "Bundler",
         lib: ["ES2023", "DOM", "DOM.Iterable"],
+        types: ["node"],
         jsx: "react-jsx",
         strict: true,
         noEmit: true,

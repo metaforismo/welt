@@ -347,6 +347,34 @@ export function WeltApp({
       }
 
       const ct = res.headers.get("content-type") ?? "";
+      if (ct.includes("application/x-ndjson") && !res.body) {
+        const fullText = await res.text();
+        let initial: Record<string, unknown> = {};
+        let errObj: { status: number; message: string } | undefined;
+        for (const line of fullText.split("\n")) {
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line) as Record<string, unknown>;
+          if (msg.type === "redirect" && typeof msg.to === "string") {
+            return { kind: "redirect", to: msg.to };
+          }
+          if (msg.type === "initial") {
+            const rawData = (msg.loaderData ?? {}) as Record<string, unknown>;
+            initial = deferredRef.current
+              ? Object.fromEntries(
+                  Object.entries(rawData).map(([k, v]) => [k, hydrateDeferredValues(v, deferredRef.current!)]),
+                )
+              : rawData;
+            if (msg.error && typeof msg.error === "object") {
+              errObj = msg.error as { status: number; message: string };
+            }
+          } else if (msg.type === "defer" && typeof msg.id === "string" && deferredRef.current) {
+            if (msg.ok) deferredRef.current.resolve(msg.id, msg.value);
+            else deferredRef.current.reject(msg.id, String(msg.error ?? "Deferred error."));
+          }
+        }
+        return { kind: "data", data: initial, error: errObj };
+      }
+
       if (ct.includes("application/x-ndjson") && res.body) {
         const reader = res.body.getReader();
         const decoder = new TextDecoder();

@@ -15,6 +15,7 @@ import type { AdapterName, ResolvedWeltConfig } from "../config.js";
 import { discoverRouteTree } from "../router/scan.js";
 import { generateRouteTypes } from "../router/typegen.js";
 import type { RouteTree } from "../router/core/types.js";
+import { RevalidationCache } from "../server/cache.js";
 import type { ServerRouteModule } from "../server/handler.js";
 import { collectSitemapEntries, generateRobotsTxt, generateSitemapXml } from "../server/sitemap.js";
 import { analyzeModuleStatic } from "./ast.js";
@@ -209,6 +210,7 @@ export async function buildProject(
     csrfProtection: config.security.csrfProtection,
     allowedRedirectOrigins: config.security.allowedRedirectOrigins,
     cspDirectives: config.security.cspDirectives,
+    cache: new RevalidationCache(),
   });
 
   const staticPages: string[] = [];

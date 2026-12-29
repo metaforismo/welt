@@ -513,8 +513,12 @@ export function createRequestHandler(
     const matchedApi = apiMatcher.match(pathname);
 
     try {
-      // Built-in sitemap.xml and robots.txt unless a user route overrides them.
-      if (pathname === "/sitemap.xml" && !matchedApi && !pageMatcher.match(pathname)) {
+      // Built-in sitemap.xml and robots.txt unless a user defines an explicit static override route.
+      const hasExplicitOverride = (target: string): boolean =>
+        options.tree.apiRoutes.some((r) => r.fullPattern === target) ||
+        options.tree.routes.some((r) => r.fullPattern === target);
+
+      if (pathname === "/sitemap.xml" && !hasExplicitOverride("/sitemap.xml")) {
         const entries = await collectSitemapEntries(options.tree, options.loadModule);
         const xml = generateSitemapXml(entries, siteUrl);
         return new Response(xml, {
@@ -526,7 +530,7 @@ export function createRequestHandler(
         });
       }
 
-      if (pathname === "/robots.txt" && !matchedApi && !pageMatcher.match(pathname)) {
+      if (pathname === "/robots.txt" && !hasExplicitOverride("/robots.txt")) {
         return new Response(generateRobotsTxt(siteUrl), {
           status: 200,
           headers: {

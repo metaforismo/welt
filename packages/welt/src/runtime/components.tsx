@@ -144,23 +144,35 @@ export function Form({
     event.preventDefault();
     const form = event.currentTarget;
     const native = event.nativeEvent as SubmitEvent | undefined;
-    const submitter =
+    let submitter: HTMLElement | null =
       native && "submitter" in native && native.submitter instanceof HTMLElement
         ? native.submitter
         : null;
+    if (
+      !submitter &&
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement &&
+      form.contains(document.activeElement) &&
+      (document.activeElement instanceof HTMLButtonElement ||
+        (document.activeElement instanceof HTMLInputElement &&
+          document.activeElement.type === "submit"))
+    ) {
+      submitter = document.activeElement;
+    }
     let formData: FormData;
     try {
       formData = submitter ? new FormData(form, submitter) : new FormData(form);
     } catch {
-      // Fallback for Safari < 16.4 where FormData(form, submitter) is unsupported.
       formData = new FormData(form);
-      if (
-        submitter &&
-        (submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement) &&
-        submitter.name
-      ) {
-        formData.append(submitter.name, submitter.value);
-      }
+    }
+    // Safari 16.0-16.3 silently ignores the 2nd argument to FormData(form, submitter).
+    if (
+      submitter &&
+      (submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement) &&
+      submitter.name &&
+      !formData.getAll(submitter.name).includes(submitter.value)
+    ) {
+      formData.append(submitter.name, submitter.value);
     }
     const targetUrl = action ?? router.location.pathname + router.location.search;
     if (lowerMethod === "get") {

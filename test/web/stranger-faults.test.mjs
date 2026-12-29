@@ -428,6 +428,14 @@ test("stranger fault: middleware cookies/headers + redirect on _welt_data=1 + ne
   );
   assert.equal(nfData.status, 404);
   assert.match(nfData.headers.get("content-type") ?? "", /application\/json/);
+
+  // 4. Built-in /sitemap.xml and /robots.txt still work even when a top-level /[lang] dynamic route exists!
+  const smRes = await handler(new Request("https://shop.example/sitemap.xml"));
+  assert.equal(smRes.status, 200);
+  assert.match(smRes.headers.get("content-type") ?? "", /application\/xml/);
+  const robRes = await handler(new Request("https://shop.example/robots.txt"));
+  assert.equal(robRes.status, 200);
+  assert.match(await robRes.text(), /Sitemap:/);
 });
 
 test("stranger fault: mixed `import { type X, serverFn }` from *.server.ts builds without WELT_ERR_SERVER_LEAK", async () => {

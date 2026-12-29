@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import type { ResolvedWeltConfig } from "../config.js";
 import { createMatcher } from "../router/core/matcher.js";
@@ -76,10 +76,13 @@ function runTypecheck(absRoot: string): CheckDiagnostic[] {
     for (const rawLine of output.split(/\r?\n/)) {
       const m = TSC_LINE_RE.exec(rawLine.trim());
       if (!m) continue;
+      const rawAbs = resolve(absRoot, m[1]!);
+      const normAbs = existsSync(rawAbs) ? realpathSync(rawAbs) : rawAbs;
+      const normRoot = existsSync(absRoot) ? realpathSync(absRoot) : absRoot;
       diags.push({
         code: m[5]!,
         severity: m[4] === "warning" ? "warning" : "error",
-        file: relative(absRoot, resolve(absRoot, m[1]!)).replace(/\\/g, "/"),
+        file: relative(normRoot, normAbs).replace(/\\/g, "/"),
         line: Number(m[2]),
         column: Number(m[3]),
         message: m[6]!,

@@ -93,13 +93,13 @@ export interface CookieSessionOptions {
   readonly sameSite?: "Lax" | "Strict" | "None";
 }
 
-export interface CookieSession<T extends Record<string, unknown>> {
+export interface CookieSession<T extends object> {
   get(cookies: Cookies): Promise<T | null>;
   set(cookies: Cookies, data: T): Promise<void>;
   clear(cookies: Cookies): void;
 }
 
-export function createCookieSession<T extends Record<string, unknown>>(
+export function createCookieSession<T extends object>(
   options: CookieSessionOptions,
 ): CookieSession<T> {
   const name = options.name ?? "welt_session";

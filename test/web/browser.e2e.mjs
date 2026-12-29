@@ -195,9 +195,13 @@ test("packed create-welt + packed welt: blank & tabs templates build, start, and
         );
         assert.match(listText, /Packed E2E note/);
 
-        // Direct visit to zero-JS /about page: verify ZERO <script> tags!
-        await page.goto(`${blankSrv.info.url}/about`);
-        await page.waitFor(() => document.querySelector("h1")?.textContent === "About");
+        // Click <Link href="/about"> from hydrated /notes -> zero-JS page must render (never blank!) with 0 scripts!
+        await page.clickText("About");
+        await page.waitFor(
+          () =>
+            window.location.pathname === "/about" &&
+            document.querySelector("h1")?.textContent === "About",
+        );
         const scriptCount = await page.evaluate(() => document.querySelectorAll("script").length);
         assert.equal(scriptCount, 0, "Zero-JS /about page must ship 0 script tags");
 

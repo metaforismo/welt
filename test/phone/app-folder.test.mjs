@@ -116,6 +116,23 @@ test("12 pages stay lazy, strip server code and choose platform routes and impor
   assert.doesNotMatch(js, /(IMPORT|PAGE)_(ios|native)/);
 });
 
+test("a package's version for the phone is chosen by its condition", async (t) => {
+  const root = project(t);
+  const kit = join(root, "node_modules/kit");
+  mkdirSync(kit, { recursive: true });
+  mkdirSync(join(root, "app"));
+  const file = (name) => writeFileSync(join(kit, name + ".js"), `export const from = "KIT_${name}"`);
+  ["phone", "browser", "node", "plain"].forEach(file);
+  const exports = { "welt-native": "./phone.js", browser: "./browser.js", node: "./node.js", default: "./plain.js" };
+  writeFileSync(join(kit, "package.json"), JSON.stringify({ name: "kit", type: "module", exports }));
+  writeFileSync(join(root, "app/index.tsx"), 'import { from } from "kit"; export default () => from');
+  for (const target of ["phone", "node"]) {
+    const outFile = join(root, target + ".mjs");
+    await bundlePhone({ app: root, target, outFile });
+    assert.deepEqual(readFileSync(outFile, "utf8").match(/KIT_\w+/g), ["KIT_phone"]);
+  }
+});
+
 test("phone accepts client-only and refuses server-only in a client component", async (t) => {
   const root = project(t);
   mkdirSync(join(root, "app"));

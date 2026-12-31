@@ -15,12 +15,15 @@ export interface PhoneBundleOptions {
   readonly root?: string;
 }
 
+/** The name in a package's `exports` that a phone app takes before all others. */
+const PHONE = "welt-native";
+
 /**
  * Makes the one script a phone app runs. It uses the Vite that every Welt project already has, so there
  * is no second bundler to install, and the phone and the website read a file in the same way.
  */
 export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFile: string; bytes: number }> {
-  const { build } = await import("vite");
+  const { build, defaultClientConditions, defaultServerConditions } = await import("vite");
   if (!!options.entry === !!options.app) throw new Error("Specify exactly one of entry or app.");
   const plugin = options.app ? await import("./app-plugin.js") : undefined;
   const entry = plugin ? plugin.PHONE_APP : resolve(options.entry!);
@@ -38,10 +41,13 @@ export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFil
     mode,
     logLevel: "error",
     plugins: [createSwiftVitePlugin(), plugin?.phoneAppPlugin(options.app!, node, mode === "production")],
-    // One React, also when the entry lies outside the project that has it.
-    resolve: { dedupe: ["react", "react-reconciler", "scheduler"] },
+    // One React, also when the entry lies outside the project that has it. A package can keep a
+    // version for the phone behind the condition "welt-native" in its exports.
+    resolve: { dedupe: ["react", "react-reconciler", "scheduler"], conditions: [PHONE, ...defaultClientConditions] },
     define: { "process.env.NODE_ENV": JSON.stringify(node ? env ?? mode : mode) },
-    ...(node ? { ssr: { noExternal: true as const, target: "node" as const } } : {}),
+    ...(node
+      ? { ssr: { noExternal: true as const, target: "node" as const, resolve: { conditions: [PHONE, ...defaultServerConditions] } } }
+      : {}),
     build: {
       outDir: dirname(outFile),
       emptyOutDir: false,

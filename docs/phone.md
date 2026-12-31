@@ -88,6 +88,16 @@ Each screen mounts its own copy of a nested layout.
 Put state shared by several screens in the root layout or above it.
 Returning to a screen restores its own layout state.
 
+## Packages with a version for the phone
+
+A package that draws differently on the phone names that version in the `exports` of its `package.json`:
+
+```json
+{ "exports": { ".": { "welt-native": "./dist/phone.js", "default": "./dist/web.js" } } }
+```
+
+The phone bundle takes `welt-native` first. The website never sees it, so one import in your page works in both.
+
 ## Data and forms on the phone
 
 Set `phone.server` in the Welt config to your server's HTTPS address.

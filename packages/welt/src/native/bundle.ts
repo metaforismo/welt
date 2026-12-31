@@ -41,9 +41,9 @@ export async function bundlePhone(options: PhoneBundleOptions): Promise<{ outFil
     mode,
     logLevel: "error",
     plugins: [createSwiftVitePlugin(), plugin?.phoneAppPlugin(options.app!, node, mode === "production")],
-    // One React, also when the entry lies outside the project that has it. A package can keep a
+    // One React and one Welt, also for a package that lies outside the project. A package can keep a
     // version for the phone behind the condition "welt-native" in its exports.
-    resolve: { dedupe: ["react", "react-reconciler", "scheduler"], conditions: [PHONE, ...defaultClientConditions] },
+    resolve: { dedupe: ["react", "react-reconciler", "scheduler", "welt", "@welt/protocol"], conditions: [PHONE, ...defaultClientConditions] },
     define: { "process.env.NODE_ENV": JSON.stringify(node ? env ?? mode : mode) },
     ...(node
       ? { ssr: { noExternal: true as const, target: "node" as const, resolve: { conditions: [PHONE, ...defaultServerConditions] } } }

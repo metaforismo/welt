@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import * as scan from "../../packages/welt/dist/router/scan.js";
@@ -150,4 +151,17 @@ test("phone accepts client-only and refuses server-only in a client component", 
       }),
     /WELT_ERR_SERVER_LEAK.*Server-only module "server-only" cannot be imported into client code/,
   );
+});
+test("a linked package outside the project draws with the project's own Welt", async (t) => {
+  const root = project(t), kit = mkdtempSync(join(tmpdir(), "welt-linked-kit-"));
+  t.after(() => rmSync(kit, { recursive: true, force: true }));
+  writeFileSync(join(kit, "package.json"), JSON.stringify({ name: "kit", type: "module", exports: "./kit.js" }));
+  writeFileSync(join(kit, "kit.js"), 'import { View } from "welt/native"; export const Kit = View;');
+  mkdirSync(join(root, "node_modules"));
+  mkdirSync(join(root, "app"));
+  symlinkSync(kit, join(root, "node_modules/kit"));
+  writeFileSync(join(root, "app/index.tsx"), 'import { Kit } from "kit"; export default () => <Kit />');
+  const outFile = join(root, "phone.mjs");
+  await bundlePhone({ app: root, outFile });
+  assert.doesNotMatch(readFileSync(outFile, "utf8"), /from "welt/);
 });

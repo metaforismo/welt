@@ -64,7 +64,29 @@ public final class WeltJSEngine: NSObject {
     private var stopped = false
 
     private var nextTimerId: Int32 = 1
-    private var timers: [Int32: Timer] = [:]
+    private var timers: [Int32: (timer: Timer, function: Int)] = [:]
+
+    /// Script functions that something outside JavaScript calls later. The collector cannot see such a call coming, so
+    /// each one stays here until it was called or until its timer, its subscription or the app is gone. Used only on the
+    /// JavaScript thread.
+    private var held: [Int: JSValue] = [:]
+    private var lastHeld = 0
+    private var subscriptions: [Int32: Int] = [:]
+
+    private func hold(_ function: JSValue) -> Int {
+        lastHeld += 1
+        held[lastHeld] = function
+        return lastHeld
+    }
+
+    /// Calls a held function for the last time.
+    private func finish(_ id: Int, with arguments: [Any] = []) {
+        held.removeValue(forKey: id)?.call(withArguments: arguments)
+    }
+    private func finish(_ id: Int, _ result: [String: Any]) {
+        finish(id, with: [result])
+    }
+
     private let sqliteRegistry = WeltSqliteRegistry()
     private let bootTime = ProcessInfo.processInfo.systemUptime
 
@@ -92,10 +114,15 @@ public final class WeltJSEngine: NSObject {
         stopped = true
         performOnJSThread { [weak self] in
             guard let self else { return }
-            for (_, timer) in self.timers {
+            for (timer, _) in self.timers.values {
                 timer.invalidate()
             }
             self.timers.removeAll()
+            for id in self.subscriptions.keys {
+                WeltDeviceRegistry.shared.unsubscribe(id: id)
+            }
+            self.subscriptions.removeAll()
+            self.held.removeAll()
             self.discardUpload()
             self.fetch.stop()
             self.sqliteRegistry.closeAll()
@@ -250,22 +277,18 @@ public final class WeltJSEngine: NSObject {
             self.nextTimerId &+= 1
             if self.nextTimerId <= 0 { self.nextTimerId = 1 }
 
-            let managed = JSManagedValue(value: cb)
-            self.vm?.addManagedReference(managed, withOwner: self)
+            let function = self.hold(cb)
             let interval = max(0.0, delayMs / 1000.0)
             let timer = Timer(timeInterval: repeats ? max(0.004, interval) : interval, repeats: repeats) { [weak self] _ in
                 guard let self else { return }
-                if !repeats {
+                if repeats {
+                    self.held[function]?.call(withArguments: [])
+                } else {
                     self.timers.removeValue(forKey: id)
-                }
-                if let fn = managed?.value, !fn.isUndefined {
-                    fn.call(withArguments: [])
-                }
-                if !repeats {
-                    self.vm?.removeManagedReference(managed, withOwner: self)
+                    self.finish(function)
                 }
             }
-            self.timers[id] = timer
+            self.timers[id] = (timer, function)
             RunLoop.current.add(timer, forMode: .default)
             return id
         }
@@ -273,8 +296,9 @@ public final class WeltJSEngine: NSObject {
 
         let clearTimerBlock: @convention(block) (Int32) -> Void = { [weak self] id in
             guard let self else { return }
-            if let t = self.timers.removeValue(forKey: id) {
-                t.invalidate()
+            if let (timer, function) = self.timers.removeValue(forKey: id) {
+                timer.invalidate()
+                self.held.removeValue(forKey: function)
             }
         }
         ctx.setObject(clearTimerBlock, forKeyedSubscript: "__weltClearTimer" as NSString)
@@ -350,10 +374,8 @@ public final class WeltJSEngine: NSObject {
         let invokeNativeBlock: @convention(block) (String, String, JSValue, JSValue) -> Void = {
             [weak self] fnName, argsJSON, resolveFn, rejectFn in
             guard let self else { return }
-            let managedResolve = JSManagedValue(value: resolveFn)
-            let managedReject = JSManagedValue(value: rejectFn)
-            self.vm?.addManagedReference(managedResolve, withOwner: self)
-            self.vm?.addManagedReference(managedReject, withOwner: self)
+            let resolve = self.hold(resolveFn)
+            let reject = self.hold(rejectFn)
 
             var parsedArgs: [Any] = []
             if let data = argsJSON.data(using: .utf8),
@@ -367,12 +389,12 @@ public final class WeltJSEngine: NSObject {
                     guard let self else { return }
                     switch result {
                     case .success(let value):
-                        managedResolve?.value?.call(withArguments: [value])
+                        self.held.removeValue(forKey: reject)
+                        self.finish(resolve, with: [value])
                     case .failure(let err):
-                        managedReject?.value?.call(withArguments: [err.toDictionary()])
+                        self.held.removeValue(forKey: resolve)
+                        self.finish(reject, err.toDictionary())
                     }
-                    self.vm?.removeManagedReference(managedResolve, withOwner: self)
-                    self.vm?.removeManagedReference(managedReject, withOwner: self)
                 }
             }
         }
@@ -382,8 +404,7 @@ public final class WeltJSEngine: NSObject {
         let deviceCallBlock: @convention(block) (String, String, String, JSValue) -> Void = {
             [weak self] service, method, argsJSON, resolveFn in
             guard let self else { return }
-            let managedResolve = JSManagedValue(value: resolveFn)
-            self.vm?.addManagedReference(managedResolve, withOwner: self)
+            let resolve = self.hold(resolveFn)
 
             var parsedArgs: [String: Any] = [:]
             if let data = argsJSON.data(using: .utf8),
@@ -394,9 +415,7 @@ public final class WeltJSEngine: NSObject {
             Task.detached(priority: .userInitiated) {
                 let res = await WeltDeviceRegistry.shared.invoke(service: service, method: method, args: parsedArgs)
                 self.performOnJSThread { [weak self] in
-                    guard let self else { return }
-                    managedResolve?.value?.call(withArguments: [res.toDictionary()])
-                    self.vm?.removeManagedReference(managedResolve, withOwner: self)
+                    self?.finish(resolve, res.toDictionary())
                 }
             }
         }
@@ -405,18 +424,21 @@ public final class WeltJSEngine: NSObject {
         let deviceSubBlock: @convention(block) (String, String, JSValue) -> Int32 = {
             [weak self] service, event, cb in
             guard let self else { return 0 }
-            let managed = JSManagedValue(value: cb)
-            self.vm?.addManagedReference(managed, withOwner: self)
-            return WeltDeviceRegistry.shared.subscribe(service: service, event: event) { [weak self] payloadJSON in
+            let function = self.hold(cb)
+            let id = WeltDeviceRegistry.shared.subscribe(service: service, event: event) { [weak self] payloadJSON in
                 self?.performOnJSThread {
-                    managed?.value?.call(withArguments: [payloadJSON])
+                    self?.held[function]?.call(withArguments: [payloadJSON])
                 }
             }
+            self.subscriptions[id] = function
+            return id
         }
         ctx.setObject(deviceSubBlock, forKeyedSubscript: "__weltDeviceSubscribe" as NSString)
 
-        let deviceUnsubBlock: @convention(block) (Int32) -> Void = { subId in
+        let deviceUnsubBlock: @convention(block) (Int32) -> Void = { [weak self] subId in
             WeltDeviceRegistry.shared.unsubscribe(id: subId)
+            guard let self, let function = self.subscriptions.removeValue(forKey: subId) else { return }
+            self.held.removeValue(forKey: function)
         }
         ctx.setObject(deviceUnsubBlock, forKeyedSubscript: "__weltDeviceUnsubscribe" as NSString)
 
@@ -462,19 +484,17 @@ public final class WeltJSEngine: NSObject {
         // System SQLite3 bridge (runs off the main thread on a per-connection serial queue, bound params only)
         let sqliteOpenBlock: @convention(block) (String, JSValue) -> Void = { [weak self] filename, cb in
             guard let self else { return }
-            let managed = JSManagedValue(value: cb)
-            self.vm?.addManagedReference(managed, withOwner: self)
+            let reply = self.hold(cb)
             DispatchQueue.global(qos: .userInitiated).async {
                 let res = self.sqliteRegistry.open(filename: filename)
                 self.performOnJSThread { [weak self] in
                     guard let self else { return }
                     switch res {
                     case .success(let handle):
-                        managed?.value?.call(withArguments: [["ok": true, "handle": Int(handle)]])
+                        self.finish(reply, ["ok": true, "handle": Int(handle)])
                     case .failure(let err):
-                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                        self.finish(reply, ["ok": false, "code": err.code, "error": err.message])
                     }
-                    self.vm?.removeManagedReference(managed, withOwner: self)
                 }
             }
         }
@@ -482,11 +502,9 @@ public final class WeltJSEngine: NSObject {
 
         let sqliteExecBlock: @convention(block) (Int32, String, JSValue) -> Void = { [weak self] handle, sql, cb in
             guard let self else { return }
-            let managed = JSManagedValue(value: cb)
-            self.vm?.addManagedReference(managed, withOwner: self)
+            let reply = self.hold(cb)
             guard let conn = self.sqliteRegistry.connection(for: handle) else {
-                managed?.value?.call(withArguments: [["ok": false, "code": "CLOSED", "error": "SQLite handle not found."]])
-                self.vm?.removeManagedReference(managed, withOwner: self)
+                self.finish(reply, ["ok": false, "code": "CLOSED", "error": "SQLite handle not found."])
                 return
             }
             conn.exec(sql) { result in
@@ -494,11 +512,10 @@ public final class WeltJSEngine: NSObject {
                     guard let self else { return }
                     switch result {
                     case .success:
-                        managed?.value?.call(withArguments: [["ok": true, "mainThread": conn.lastRanOnMainThread]])
+                        self.finish(reply, ["ok": true, "mainThread": conn.lastRanOnMainThread])
                     case .failure(let err):
-                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                        self.finish(reply, ["ok": false, "code": err.code, "error": err.message])
                     }
-                    self.vm?.removeManagedReference(managed, withOwner: self)
                 }
             }
         }
@@ -506,11 +523,9 @@ public final class WeltJSEngine: NSObject {
 
         let sqliteQueryBlock: @convention(block) (Int32, String, String, JSValue) -> Void = { [weak self] handle, sql, paramsJSON, cb in
             guard let self else { return }
-            let managed = JSManagedValue(value: cb)
-            self.vm?.addManagedReference(managed, withOwner: self)
+            let reply = self.hold(cb)
             guard let conn = self.sqliteRegistry.connection(for: handle) else {
-                managed?.value?.call(withArguments: [["ok": false, "code": "CLOSED", "error": "SQLite handle not found."]])
-                self.vm?.removeManagedReference(managed, withOwner: self)
+                self.finish(reply, ["ok": false, "code": "CLOSED", "error": "SQLite handle not found."])
                 return
             }
             var parsed: [WeltSqlValue] = []
@@ -523,11 +538,10 @@ public final class WeltJSEngine: NSObject {
                     guard let self else { return }
                     switch result {
                     case .success(let rows):
-                        managed?.value?.call(withArguments: [["ok": true, "rows": rows, "mainThread": conn.lastRanOnMainThread]])
+                        self.finish(reply, ["ok": true, "rows": rows, "mainThread": conn.lastRanOnMainThread])
                     case .failure(let err):
-                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                        self.finish(reply, ["ok": false, "code": err.code, "error": err.message])
                     }
-                    self.vm?.removeManagedReference(managed, withOwner: self)
                 }
             }
         }
@@ -535,11 +549,9 @@ public final class WeltJSEngine: NSObject {
 
         let sqliteRunBlock: @convention(block) (Int32, String, String, JSValue) -> Void = { [weak self] handle, sql, paramsJSON, cb in
             guard let self else { return }
-            let managed = JSManagedValue(value: cb)
-            self.vm?.addManagedReference(managed, withOwner: self)
+            let reply = self.hold(cb)
             guard let conn = self.sqliteRegistry.connection(for: handle) else {
-                managed?.value?.call(withArguments: [["ok": false, "code": "CLOSED", "error": "SQLite handle not found."]])
-                self.vm?.removeManagedReference(managed, withOwner: self)
+                self.finish(reply, ["ok": false, "code": "CLOSED", "error": "SQLite handle not found."])
                 return
             }
             var parsed: [WeltSqlValue] = []
@@ -552,11 +564,10 @@ public final class WeltJSEngine: NSObject {
                     guard let self else { return }
                     switch result {
                     case .success(let changes):
-                        managed?.value?.call(withArguments: [["ok": true, "changes": changes, "mainThread": conn.lastRanOnMainThread]])
+                        self.finish(reply, ["ok": true, "changes": changes, "mainThread": conn.lastRanOnMainThread])
                     case .failure(let err):
-                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                        self.finish(reply, ["ok": false, "code": err.code, "error": err.message])
                     }
-                    self.vm?.removeManagedReference(managed, withOwner: self)
                 }
             }
         }
@@ -564,11 +575,9 @@ public final class WeltJSEngine: NSObject {
 
         let sqliteCloseBlock: @convention(block) (Int32, JSValue) -> Void = { [weak self] handle, cb in
             guard let self else { return }
-            let managed = JSManagedValue(value: cb)
-            self.vm?.addManagedReference(managed, withOwner: self)
+            let reply = self.hold(cb)
             guard let conn = self.sqliteRegistry.remove(handle: handle) else {
-                managed?.value?.call(withArguments: [["ok": true]])
-                self.vm?.removeManagedReference(managed, withOwner: self)
+                self.finish(reply, ["ok": true])
                 return
             }
             conn.close { result in
@@ -576,11 +585,10 @@ public final class WeltJSEngine: NSObject {
                     guard let self else { return }
                     switch result {
                     case .success:
-                        managed?.value?.call(withArguments: [["ok": true, "mainThread": conn.lastRanOnMainThread]])
+                        self.finish(reply, ["ok": true, "mainThread": conn.lastRanOnMainThread])
                     case .failure(let err):
-                        managed?.value?.call(withArguments: [["ok": false, "code": err.code, "error": err.message]])
+                        self.finish(reply, ["ok": false, "code": err.code, "error": err.message])
                     }
-                    self.vm?.removeManagedReference(managed, withOwner: self)
                 }
             }
         }

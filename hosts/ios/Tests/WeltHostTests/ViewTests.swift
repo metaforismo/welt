@@ -53,6 +53,11 @@ struct Row {
         }
         return Row(create == nil ? 2 : 1, slot, create?.rawValue ?? 0, data: data)
     }
+    static func opacity(_ value: Float) -> Row {
+        var data = Data([50,0,5,0])
+        data.put(value.bitPattern)
+        return Row(7, 1, data: data)
+    }
     static func hide(_ hidden: Bool) -> Row {
         Row(7, 1, data: Data([1,0,3,0,hidden ? 2 : 0,0,0,0]))
     }
@@ -193,6 +198,20 @@ final class ViewTests: XCTestCase {
         XCTAssertFalse((s.root.accessibilityElements as? [UIView] ?? []).contains(parent))
         s.send(.hide(false))
         XCTAssertFalse(parent.isHidden)
+    }
+
+    @MainActor func testOpacity() throws {
+        let s = Screen()
+        s.send(Row(1,1,1), .opacity(0.25), .insert(1))
+        let view = try XCTUnwrap(s.view() as? WeltContainerView)
+        XCTAssertEqual(view.alpha, 0.25, accuracy: 0.01)
+        s.send(.opacity(0.5))
+        XCTAssertEqual(view.alpha, 0.5, accuracy: 0.01)
+        view.isDisabled = true
+        s.send(.opacity(1))
+        XCTAssertEqual(view.alpha, 0.45, accuracy: 0.01)
+        view.isDisabled = false
+        XCTAssertEqual(view.alpha, 1, accuracy: 0.01)
     }
 
     @MainActor func testWidthClass() throws {

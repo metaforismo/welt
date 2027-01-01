@@ -1098,7 +1098,12 @@ public final class WeltViewTree {
                     if node.eventMaskLo != 0 { container.configureEvents(mask: node.eventMaskLo) }
                 }
             } else if let container = view as? WeltContainerView {
-                container.baseOpacity = opacity
+                // A finger on it, or `disabled`, holds the view at a strength of its own until it lets go.
+                if container.baseOpacity != opacity {
+                    let rests = abs(container.alpha - container.baseOpacity) < 0.001
+                    container.baseOpacity = opacity
+                    if rests { container.alpha = opacity }
+                }
                 if (node.propFlags & WeltPropFlag.extraAccessibility) != 0 {
                     let disabled = boolProp(node, "disabled") ?? false
                     if container.isDisabled != disabled { container.isDisabled = disabled }
